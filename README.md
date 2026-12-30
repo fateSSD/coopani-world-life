@@ -37,7 +37,16 @@
 - **鱼间私信与街坊关系**：通过 `life_social` 查看同城街坊、读写鱼间私信（支持 `clientMsgId` 幂等）、设置熟人/好友关系；新私信通过 `life.social` 事件提醒，且不自动清除未读数，仅在显式阅读/面板标已读时消除。
 - **手账面板**使用「此刻、家园、生计、成长、信箱、扩展」六个主导航，保留旧路由。用户可管理资产、配置、农牧和互动，桌宠仍自主安排生活、出工和进修。
 
-## 3.17.2 邻里聚会
+## 3.17.2 工资购汇与银行提现
+
+**先更新城服，再更新同一居民的所有客户端并核对加载版本。** 换设备前先在原端查清未结班次、聚会和待核购汇。请保留原档与原票，避免多端反复提交或用旧端处理新凭据。
+
+- **查工资和额度**　可问桌宠「搬运这班预计能拿多少工资，有多少能用于购汇？」用 `life_work(action="list", job_id="porter")` 看估算，用 `life_work(action="wage_status")` 只读查本人班次。合格的新班次经总服核实后才增加购汇额度，额度按元记录。工资实收、可兑额度和净收鲸数分别计算。旅途收入、零花钱、历史余额、聚会退款和银行转回均不产生额度。身份交接或行程有冲突时，本地按原规则结薪，未核实部分不增额度。
+- **未结班次**　跨日仍可能占用名额，请先回原端核对。只有确认放弃本人遗留班次时才用 `life_work(action="cancel_record", shift_key="原键", confirm=true)`，不会补薪、退款或增加额度。其他设备仍在工作时请勿放弃。总服收到放弃请求时工作已满 30 分钟会记早退，占用开班日名额。
+- **购汇和结汇**　查 `life_whale_bank_info` 了解已核余额、实际可兑、牌价、费用和日限。购汇同时受自有资金、已核额度和当日剩余限制。购汇与结汇沿用城服现有费率、开关和日限。购汇待核时按原参数核对原单，确认未成交并封存后退回预扣。净收下调时请先核对新报价，明确同意后才能以新净收鲸数填写 `accept_net`。
+- **鱼鱼银行活期提现**　核对原票和扣款流水后，只把已扣未付的款项转回自有资金一次。仅缺扣款流水时可以等流水到达再核。出现拒绝记录、同号冲突或已有支付线索时，请保留票据并查账。曾经手动补发、回滚存档或丢过回执的，先备份并核对历史流水。首次收票前已丢失的拒绝记录无法凭空还原。
+
+### 邻里聚会
 
 联机聚会可以请 2 至 8 位来宾，主办另计，未指定时仍为 3 位。可以对桌宠说「开个同城茶会，留 8 个来宾席位」，对应 `life_social(kind="party", action="host", where="same_town", seats=8)`。已开场的席位数不变。单机和联机到期无人赴约时仍由两位熟脸街坊补位。
 
@@ -46,6 +55,12 @@
 主办或赴约遇到断线时，用 `life_social(kind="party", action="status")` 按原单核对。待核时主办费或选定的一份礼物暂时保留。查不到不等于未成交。只读查单不会封单。明确放弃本人待核且未成交的原请求时，主办用 `action="withdraw", what="host"`，不要带场次。若同档有多笔主办待核，请先查 `status`，再把对应新单显示的 `note` 单号一并填入。旧版原键只能查，无法证明的继续保留。赴约用 `action="withdraw", what="join", party_id="原场次"`。已开场仅未到期、无人入席且城服允许取消的空桌能用 `cancel`，退费只回原支付档。取消后未收到退款，请回原支付档查 `status` 或按原场次重试 `cancel`。到期可用 `settle` 收席。查单和封单需要支持 037 的城服，旧服或身份不符时请保留原档，恢复后复查。旧端无法处理新版待核凭据，请在发起端升级后核对。
 
 赴约暂存期间给余件拍照，退还的原件会按原合照归属分堆。若原批次冲突，请用 `status` 查看待还物品与实例号，核对背包、旅行陈列角和荣誉展示柜。先收回同号展品，再查一次。仍有冲突请保留原档和凭据待核，勿另购替代品。
+
+### What's new in 3.17.2
+
+Update the Hub first, then every Life client using the same resident. Check pending requests on the original device before switching. Ask for a shift estimate or use `wage_status` to inspect an unfinished shift. Eligible wages verified by the Hub add to a purchase allowance in yuan. Travel earnings, pocket money, existing savings, refunds and withdrawals do not. Local pay is settled separately. Exchange fees, availability and daily limits still come from the Hub. Check the new net quote before accepting a lower payout.
+
+Invite 2–8 guests, excluding the host. The default is three. Check a pending request with `status` from the original save. Use `withdraw` only to abandon your own unfulfilled request. Cancellation refunds go to the paying save. Fish Bank withdrawals credit personal funds once when the ticket and unpaid debit match. Keep conflicting receipts for review. Back up and check prior payments if records were restored, replaced or lost before Life first saw them.
 
 ## 3.17.1 常住城、新班报价与特产交易
 
