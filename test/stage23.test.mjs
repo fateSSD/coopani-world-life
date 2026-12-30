@@ -233,7 +233,7 @@ test('三期节气时间轴 + 梦境切片 + 深夜静谧态', () => {
   assert.ok(s.tellable.some((t) => /梦/.test(t.text)));
 });
 
-test('三期服务端多值容灾与 L2 报到/黑板报/带 uid 下单全链路', async () => {
+test('三期服务端多值容灾与 L2 报到/黑板报/带 uid 下单全链路', async (t) => {
   const dir = mkDir();
   const fakeUid = 'a1b2c3d4e5f6a1b2c3d4e5f6';
   writeFileSync(join(dir, 'meet-uid.txt'), fakeUid, 'utf8');
@@ -300,10 +300,21 @@ test('三期服务端多值容灾与 L2 报到/黑板报/带 uid 下单全链路
       dataDir: dir,
       botName: '小青鱼',
     });
+    // 收到报到请求时摊位回包尚未处理。沿用原来的 30 × 40 ms 上限，等待本次启动同步本身。
+    const sync = t.mock.method(world, 'syncTownPresenceAndBulletin');
     await world.start(silentHost);
-    // 等待异步 startup sync 完成
-    for (let i = 0; i < 30 && joinCalls.length === 0; i++) {
-      await new Promise((r) => setTimeout(r, 40));
+    assert.equal(sync.mock.callCount(), 1);
+    let timeout;
+    try {
+      await Promise.race([
+        sync.mock.calls[0].result,
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('启动时摊位与黑板同步超时')), 30 * 40);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
+      sync.mock.restore();
     }
     assert.equal(joinCalls.length, 1);
     assert.equal(joinCalls[0].uid, fakeUid);
@@ -314,6 +325,7 @@ test('三期服务端多值容灾与 L2 报到/黑板报/带 uid 下单全链路
     assert.match(vars['life.bulletin'], /桂花糕/);
     const rel = await world.webUi().invoke('relation', 'snapshot');
     assert.equal(rel.bulletin.length, 2);
+    assert.ok(world.otherStallsCache.some((s) => s.id === 'st-9'), '黑板有消息也必须实际收到摊位商品');
 
     // 只读容灾已由启动 join/stalls 验证；旧城服 /town/buy 无幂等键固定单一地址，购买阶段指向有效单址
     world.cfg.townUrl = `http://127.0.0.1:${port}`;
