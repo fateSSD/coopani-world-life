@@ -8,7 +8,7 @@ import { creditWallet } from '../src/wallet.ts';
 import { herLocalMoment, readJourney } from '../src/bridge.ts';
 import { emptySchedule, recordCompletedActivity, scheduleFocus } from '../src/schedule.ts';
 import { StateStore } from '../src/state.ts';
-import { applyBuyCopy, applyDescribeAlign3170, applyGrowthCopy } from './fixtures/schedule-contract.mjs';
+import { applyBuyCopy, applyDescribeAlign3170, applyGrowthCopy, applyPartyCopy, applyWithdrawCopy } from './fixtures/schedule-contract.mjs';
 import { wageTools, assertWageSnapshot } from './fixtures/wage-contract.mjs';
 
 function fixture(t, at = new Date(2026, 11, 27, 10)) {
@@ -41,7 +41,7 @@ const rejected = (res, reason) => {
   assert.doesNotMatch(res.text, /已写入/);
 };
 
-test('赠礼照的界面说明完整且 describe.json 与 Cortico 自描述对齐，日程快照仅另更新次卡和市场指引', (t) => {
+test('赠礼照的界面说明完整且 describe.json 与 Cortico 自描述对齐，日程快照仅另更新次卡、市场和聚会指引', (t) => {
   const { w } = fixture(t);
   const key = 'worlds.life.autoSouvenirGiftPhoto';
   const setting = w.webUi().config.find(group => group.id === 'life.main').schema.properties[key];
@@ -58,7 +58,7 @@ test('赠礼照的界面说明完整且 describe.json 与 Cortico 自描述对�
       '旅行归来（phase=home）自动把带回的纪念品送出去并拍一张赠礼合照；单趟最多 1 张，可在家园「旅行陈列角」手动补拍或重拍。',
       setting.description,
     );
-    const expected = JSON.parse(applyDescribeAlign3170(legacyGift));
+    const expected = JSON.parse(applyWithdrawCopy(applyPartyCopy(applyDescribeAlign3170(legacyGift))));
     expected.tools = wageTools(expected.tools);
     assert.throws(() => assertWageSnapshot('describe.json', Buffer.from(applyBuyCopy(text, true))));
     assert.deepEqual(JSON.parse(text), expected);

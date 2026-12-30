@@ -2706,6 +2706,16 @@ export class StateStore {
         const raw = readFileSync(path, 'utf8');
         const parsed = JSON.parse(raw) as Partial<LifeState>;
         if (parsed && typeof parsed === 'object' && parsed.vitals) {
+          // 3.17.1 保留 modData，但会把 pendingHost 截成 4 并按最近场次猜退。
+          const receipts = parsed.modData?.official_life_party_v2 as Partial<PartyRuntimeState> | undefined;
+          if (receipts?.pendingHost || receipts?.pendingJoin || receipts?.otherHosts) {
+            const { pendingHost, pendingJoin, otherHosts, ...rest } = receipts;
+            const p = parsed.partyState;
+            parsed.partyState = { ...p, pendingHost, pendingJoin: pendingJoin ?? p?.pendingJoin,
+              otherHosts: [...(Array.isArray(otherHosts) ? otherHosts : []), p?.pendingHost] } as PartyRuntimeState;
+            if (Object.keys(rest).length) parsed.modData!.official_life_party_v2 = rest;
+            else delete parsed.modData!.official_life_party_v2;
+          }
           return { state: restoreBank(normalize(parsed, now)), recovered: tag };
         }
       } catch {
@@ -2724,7 +2734,17 @@ export class StateStore {
   save(state: LifeState): void {
     mkdirSync(dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(bankSave(state), null, 2), 'utf8');
+    // 预扣和原请求同一次原子保存；旧版既不会猜退，也不会在正常重存时丢掉凭据。
+    const p = state.partyState;
+    let snapshot = state;
+    if (p?.pendingHost || p?.pendingJoin) {
+      const keep = state.modData?.official_life_party_v2 as object | undefined;
+      snapshot = { ...state, partyState: { ...p, pendingHost: null, otherHosts: undefined, pendingJoin: undefined },
+        modData: { ...state.modData, official_life_party_v2: {
+          ...keep, pendingHost: p.pendingHost, otherHosts: p.otherHosts, pendingJoin: p.pendingJoin,
+        } } };
+    }
+    writeFileSync(tmp, JSON.stringify(bankSave(snapshot), null, 2), 'utf8');
     try {
       /* 上一份先留成 .bak。第一次写没有旧文件，忽略即可。 */
       renameSync(this.file, `${this.file}.bak`);

@@ -10,7 +10,7 @@
 
 import { marketName, marketQuality, type OutputQualityId } from './town-life.ts';
 import type { MarketCurrency } from './whale.ts';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -3896,6 +3896,30 @@ export interface HubPartyGuestItem {
   joinedAt: string | null;
 }
 
+export function partyRequestKey(pet: string, op: 'host' | 'join', intent: object,
+  nonce = 'lp2-' + Date.now() + '-' + randomBytes(6).toString('hex')): string {
+  return nonce + '-' + createHash('sha256').update(JSON.stringify([pet, op, nonce, intent])).digest('hex');
+}
+
+/** 只读查单与显式封单分开。旧服、查无、身份或原单内容不符均不能当成已撤销。 */
+export async function hubPartyReceipt(auth: HubAuthRecord, operation: 'host' | 'join', key: string,
+  intent: object, close: boolean) {
+  const v2 = /^lp2-\d{13}-[a-f0-9]{12}-[a-f0-9]{64}$/.test(key);
+  if (v2 ? partyRequestKey(auth.petId, operation, intent, key.slice(0, -65)) !== key
+    : close || operation !== 'host' || !key.startsWith('pty-host-' + auth.petId + '-')) return;
+  const res = await hubRequest<{
+    petId: string; operation: string; key: string; state: string; party?: HubPartyItem;
+  }>(auth.hubUrl, close ? '/v1/party/close-request' : '/v1/party/receipt?operation=' + operation, {
+    token: auth.token, strictEnvelope: true, redirect: 'manual',
+    headers: { 'Idempotency-Key': key, 'Cache-Control': 'no-store' },
+    ...(close ? { method: 'POST', body: { operation, intent } } : {}),
+  });
+  const r = res.data;
+  if (!res.ok || r?.key !== key || r.petId !== auth.petId || r.operation !== operation) return;
+  if (r.state === 'closed' && v2 && !r.party) return 'closed';
+  if (r.state === 'committed' && r.party?.partyId && ['open','cancelled','settled'].includes(r.party.status)) return r.party;
+}
+
 export interface HubPartyItem {
   partyId: string;
   hostPetId: string;
@@ -3939,6 +3963,8 @@ export interface HubPartyJoinResult {
 }
 
 export interface HubPartyCancelResult {
+  hostPetId?: string;
+  hostFeeOwn?: number;
   partyId: string;
   status: 'cancelled';
   refundAllowed: boolean;
@@ -3968,7 +3994,7 @@ export function hubPartyHost(
   timeoutMs = 8_000,
 ): Promise<HubRequestResult<HubPartyItem>> {
   return hubRequest<HubPartyItem>(hubUrl, '/v1/party/host', {
-    method: 'POST',
+    method: 'POST', strictEnvelope: true, redirect: 'manual',
     token,
     headers: { 'Idempotency-Key': idempotencyKey },
     body: {
@@ -4017,7 +4043,7 @@ export function hubPartyJoin(
   timeoutMs = 8_000,
 ): Promise<HubRequestResult<HubPartyJoinResult>> {
   return hubRequest<HubPartyJoinResult>(hubUrl, '/v1/party/join', {
-    method: 'POST',
+    method: 'POST', strictEnvelope: true, redirect: 'manual',
     token,
     headers: { 'Idempotency-Key': idempotencyKey },
     body: {
@@ -4054,7 +4080,7 @@ export function hubPartySettle(
   timeoutMs = 8_000,
 ): Promise<HubRequestResult<HubPartySettleResult>> {
   return hubRequest<HubPartySettleResult>(hubUrl, '/v1/party/settle', {
-    method: 'POST',
+    method: 'POST', strictEnvelope: true, redirect: 'manual',
     token,
     headers: { 'Idempotency-Key': idempotencyKey },
     body: { partyId },
@@ -4071,7 +4097,7 @@ export function hubPartyCancel(
   timeoutMs = 8_000,
 ): Promise<HubRequestResult<HubPartyCancelResult>> {
   return hubRequest<HubPartyCancelResult>(hubUrl, '/v1/party/cancel', {
-    method: 'POST',
+    method: 'POST', strictEnvelope: true, redirect: 'manual',
     token,
     headers: { 'Idempotency-Key': idempotencyKey },
     body: { partyId },

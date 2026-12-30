@@ -1,6 +1,6 @@
 {
   "name": "coopani-world-life",
-  "version": "3.17.1",
+  "version": "3.17.2",
   "type": "module",
   "description": "模拟鱼生（需 Coopani 0.2.22+）让桌宠自己安排生活，打工、上课、做饭、布置家园、经营小店、写日记和拍照。到「此刻」看本城活动、公共建设和友城交流，到「成长」查次卡课表与家庭账本，到「生计」核对完班保底和绩效。可查背包特产，逐笔核对购买流水。联机活动需城服支持，职业学院默认关闭。搭配多宠同居时请先更新各端鱼生。",
   "author": {
@@ -38,7 +38,7 @@
     "api": 6,
     "displayName": "模拟鱼生",
     "describe": "describe.json",
-    "webUiClient": "web/panel-3.17.1-cdcaefce3fb7.js",
+    "webUiClient": "web/panel-3.17.2-019921616899.js",
     "tags": [
       "companion",
       "internal-state"

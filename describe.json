@@ -953,7 +953,7 @@
     },
     {
       "name": "life_social",
-      "description": "社交往来：出门(out)/收礼(gift)/串门(visit)/私信(mail，含travel卡)/聚会(party)。",
+      "description": "out出门 gift收礼 visit串门 mail私信含travel卡 party聚会",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -970,47 +970,47 @@
               "mail",
               "party"
             ],
-            "description": "社交方式。"
+            "description": "方式"
           },
           "where": {
             "type": "string",
-            "description": "out地点(park/pond/mall/home)；party范围(same_town/global)。"
+            "description": "出门park/pond/mall/home 聚会same_town/global"
           },
           "what": {
             "type": "string",
-            "description": "收礼名；party主题(如除夕/茶会)。"
+            "description": "收礼名/主题;withdraw填host主办或join赴约"
           },
           "from": {
             "type": "string",
-            "description": "送礼人。"
+            "description": "送礼人"
           },
           "who": {
             "type": "string",
-            "description": "串门街坊名或id。"
+            "description": "街坊名或id"
           },
           "gift": {
             "type": "string",
-            "description": "串门/聚会伴手礼或自带菜。"
+            "description": "串门/聚会礼或自带菜"
           },
           "note": {
             "type": "string",
-            "description": "带去的话或聚会祝词。"
+            "description": "留言/祝词/撤回单号"
           },
           "action": {
             "type": "string",
-            "description": "mail:inbox/residents/contacts/read/send/relation；party:host/pool/join/status/settle/cancel。"
+            "description": "mail:inbox/residents/contacts/read/send/relation;party:host/pool/join/status只核对/settle/cancel未到期空桌/withdraw只撤本人待核未成交单"
           },
           "peer": {
             "type": "string",
-            "description": "对方名或petId。"
+            "description": "对方名或petId"
           },
           "conversation_id": {
             "type": "string",
-            "description": "私信会话id。"
+            "description": "会话id"
           },
           "message": {
             "type": "string",
-            "description": "私信正文。"
+            "description": "信文"
           },
           "travel": {
             "type": "object",
@@ -1025,15 +1025,15 @@
               "blocked",
               "clear"
             ],
-            "description": "关系类型。"
+            "description": "关系"
           },
           "party_id": {
             "type": "string",
-            "description": "聚会id(join/status/cancel)。"
+            "description": "赴约/开席/取消;撤回join必填原id，host禁填;status汇总本人"
           },
           "seats": {
             "type": "integer",
-            "description": "聚会席位(2-4)。"
+            "description": "每桌来宾2-8(默认3)"
           }
         }
       },

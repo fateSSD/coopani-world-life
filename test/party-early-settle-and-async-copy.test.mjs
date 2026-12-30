@@ -1,4 +1,5 @@
 import test from 'node:test';
+import pkg from '../package.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -66,6 +67,57 @@ function jsonErr(code, message, status = 400) {
   });
 }
 
+test('读档保留每场来宾数、待对账凭据与满员纪要，缺失容量仍按 3 位', () => {
+  for (const [maxGuests, seats] of [[undefined, 3], [2, 2], [4, 4], [5, 5], [8, 8], [9, 8]]) {
+    const party = { partyId: 'p1', theme: '茶话会', maxGuests };
+    const guests = Array.from({ length: seats }, (_, i) => ({ guestPetId: 'g' + i, label: '茶签' }));
+    const state = normPartyState({
+      activeHosted: { ...party, guestCount: seats - 1 },
+      pendingHost: { ...party, idemKey: 'receipt', ts: 1 },
+      history: [{ ...party, guests, eggHighlights: guests, guestCount: seats, settleReason: 'full' }],
+    });
+    const card = buildPartyOverviewSlotCard(state, 0);
+    assert.equal(card.blocks[0].current, seats - 1);
+    assert.equal(card.blocks[0].max, seats);
+    assert.equal(state.pendingHost.maxGuests, seats);
+    assert.equal(state.history[0].maxGuests, seats);
+    assert.equal(state.history[0].guestCount, seats);
+    assert.equal(state.history[0].guests.length, seats);
+    assert.equal(state.history[0].eggHighlights.length, seats);
+  }
+});
+
+test('无人到期后先收到开席回放，补两位本地熟脸和彩蛋，重复回放不再奖励或发送提示', async () => {
+  const ctx = makeWorld();
+  const previous = globalThis.fetch;
+  try {
+    await ctx.world.start(ctx.host);
+    attachHubAuth(ctx);
+    const id = 'pty_expired';
+    const summary = {
+      partyId: id, hostPetId: 'pet_host', theme: '小聚', guests: [], npcFallback: true, maxGuests: 8,
+      settledAt: '2027-05-10T07:00:00.000Z', settleReason: 'expired',
+    };
+    globalThis.fetch = async () => jsonOk({ partyId: id, status: 'settled', replayed: true, summary });
+    const social = ctx.world.tools().find(t => t.name === 'life_social');
+    for (const action of ['settle', 'start']) {
+      const reply = await social.handler({ kind: 'party', action, party_id: id });
+      assert.match(reply.text, /已到期收束/);
+      assert.doesNotMatch(reply.text, /提前开席/);
+    }
+    const ps = ctx.world.state.partyState;
+    assert.equal(ps.rewardTimestamps.length, 1);
+    assert.equal(ps.history.length, 1);
+    assert.equal(ps.history[0].guestCount, 2);
+    assert.equal(ps.history[0].eggHighlights.length, 2);
+    assert.equal(ctx.deferred.filter(d => d.spec.senderKey === 'party-settled:' + id).length, 1);
+  } finally {
+    globalThis.fetch = previous;
+    await ctx.world.stop();
+    ctx.cleanup();
+  }
+});
+
 test('1. action="settle" 与别名 "start" 成功提前开席：settleReason=early、清 activeHosted、写历史、面板显示「提前开席」', async () => {
   const prevFetch = globalThis.fetch;
   for (const action of ['settle', 'start']) {
@@ -83,7 +135,7 @@ test('1. action="settle" 与别名 "start" 成功提前开席：settleReason=ear
           theme: '春末晚茶局',
           festivalId: '',
           note: '早点坐下聊',
-          maxGuests: 3,
+          maxGuests: 8,
           guestCount: 1,
           hostFeeOwn: 30,
           status: 'open',
@@ -115,7 +167,7 @@ test('1. action="settle" 与别名 "start" 成功提前开席：settleReason=ear
               theme: '春末晚茶局',
               festivalId: '',
               note: '早点坐下聊',
-              maxGuests: 3,
+              maxGuests: 8,
               guestCount: 1,
               hostFeeOwn: 30,
               npcFallback: false,
@@ -159,6 +211,7 @@ test('1. action="settle" 与别名 "start" 成功提前开席：settleReason=ear
 
       const norm = normPartyState(st.partyState);
       assert.equal(norm.history[0].settleReason, 'early');
+      assert.equal(norm.history[0].maxGuests, 8);
 
       const panelView = buildPartyPanelView(st.partyState, Date.parse('2027-05-10T08:05:00.000Z'));
       assert.equal(panelView.activeHosted, null);
@@ -369,6 +422,15 @@ test('4. host/status/概览卡/面板文案均声明异步挂起不占时间与�
     assert.match(JSON.stringify(card0), /异步挂起不占时间/);
     assert.match(JSON.stringify(card0), /取消退费/);
 
+    const expired = { activeHosted: { partyId: 'p0', theme: '早茶', status: 'open', guestCount: 0, maxGuests: 8,
+      expiresAt: '2027-05-10T08:00:00.000Z' } };
+    const cutoff = Date.parse(expired.activeHosted.expiresAt);
+    assert.equal(buildPartyPanelView(expired, cutoff - 1).activeHosted.canCancel, true);
+    assert.equal(buildPartyPanelView(expired, cutoff).activeHosted.canCancel, false);
+    assert.match(JSON.stringify(buildPartyOverviewSlotCard(expired, cutoff)), /已到期，不能取消退费/);
+    expired.activeHosted.canCancel = false;
+    assert.equal(buildPartyPanelView(expired, cutoff - 1).activeHosted.canCancel, false);
+
     const card1 = buildPartyOverviewSlotCard({
       activeHosted: {
         partyId: 'p1', scope: 'same_town', theme: '早茶', festivalId: '', note: '',
@@ -380,12 +442,15 @@ test('4. host/status/概览卡/面板文案均声明异步挂起不占时间与�
     assert.match(JSON.stringify(card1), /异步挂起不占时间/);
     assert.match(JSON.stringify(card1), /提前开席/);
 
-    // web/panel-3.17.1-cdcaefce3fb7.js 帮助抽屉与卡片文案
-    const panelMod = await import(`../web/panel-3.17.1-cdcaefce3fb7.js?early=${Date.now()}`);
+    // 实际包入口的帮助抽屉与卡片文案
+    const panelMod = await import(`../${pkg.cortico.webUiClient}?early=${Date.now()}`);
     const helpTxt = JSON.stringify(panelMod.HELP_TOPICS.growth_social_party);
     assert.match(helpTxt, /异步挂起不占桌宠时间/);
     assert.match(helpTxt, /现在提前开席/);
-    const panelSrc = readFileSync(new URL('../web/panel-3.17.1-cdcaefce3fb7.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(helpTxt, /随时取消退费/);
+    assert.match(helpTxt, /未到期.*原支付档/);
+    assert.match(helpTxt, /2.*8 位来宾.*默认 3 位.*主办.*另计/);
+    const panelSrc = readFileSync(new URL('../' + pkg.cortico.webUiClient, import.meta.url), 'utf8');
     assert.match(panelSrc, /异步挂起不占桌宠时间，等待期间可照常打工、出门、吃饭或串门/);
     assert.match(panelSrc, /现在提前开席/);
     await ctx.world.stop();

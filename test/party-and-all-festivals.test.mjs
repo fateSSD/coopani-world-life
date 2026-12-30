@@ -1,11 +1,12 @@
 import test from 'node:test';
+import pkg from '../package.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
-import { RECIPES, advance, applyCookRecipe, applyEatCookedDish, freshState, normalize } from '../src/state.ts';
+import { StateStore, RECIPES, advance, applyCookRecipe, applyEatCookedDish, freshState, normalize } from '../src/state.ts';
 import { DLC_CUISINE_RECIPES } from '../src/cuisines.ts';
 import { SEEDS } from '../src/farm.ts';
 import {
@@ -31,6 +32,7 @@ import {
   pickPartyEggType,
   recordPartyHistory,
   refundCancelledParty,
+  releasePartyGift,
 } from '../src/party.ts';
 import { ANIMALS } from '../src/ranch.ts';
 import { CITY_SPECIALTIES } from '../src/town-life.ts';
@@ -67,6 +69,27 @@ function makeWorld(opts = {}) {
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   };
 }
+
+test('旧版另开一桌后两笔预扣原键、扩展和进度都可反复重存', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-party-two-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = new Date('2027-02-05T11:00:00Z');
+  const s = freshState(now);
+  const primary = { idemKey: 'new', theme: '茶会', maxGuests: 8, fee: 50, ts: now.getTime() };
+  s.modData = { neighbor: { value: 1 }, official_life_party_v2: { pendingHost: primary } };
+  s.partyState = { pendingHost: { ...primary, idemKey: 'legacy', maxGuests: 4 } };
+  writeFileSync(join(dir, 'life-state.json'), JSON.stringify(s));
+  for (let i = 0; i < 3; i++) {
+    const store = new StateStore(dir);
+    const { state, recovered } = store.load(now);
+    assert.equal(recovered, 'ok');
+    const p = state.partyState;
+    assert.deepEqual([p.pendingHost, ...p.otherHosts].map(h => [h.idemKey, h.maxGuests]), [['new', 8], ['legacy', 4]]);
+    assert.equal(state.modData.neighbor.value, i + 1);
+    state.modData.neighbor.value++;
+    store.save(state);
+  }
+});
 
 function makePantry(ids) {
   return ids.map((itemId, i) => ({
@@ -156,7 +179,16 @@ test('1. 五档基线、ENV_PROMPT 零改动、describe.json 与 world.tools() 1
     assert.ok(socialTool);
     assert.ok(socialTool.parameters.properties.kind.enum.includes('party'));
     assert.ok('party_id' in socialTool.parameters.properties);
-    assert.ok('seats' in socialTool.parameters.properties);
+    assert.match(socialTool.parameters.properties.seats.description, /来宾.*2-8/);
+    const status = await socialTool.handler({ kind: 'party', action: 'status' });
+    assert.match(status.text, /seats.*2 至 8 位来宾，默认 3 位，主办另计/);
+    const fileTool = JSON.parse(descRaw).tools.find((t) => t.name === 'life_social');
+    assert.deepEqual(fileTool.parameters.properties.seats, socialTool.parameters.properties.seats);
+    assert.deepEqual(fileTool.parameters, socialTool.parameters);
+    const props = fileTool.parameters.properties;
+    assert.match(props.action.description, /status只核对.*cancel未到期空桌.*withdraw.*本人待核未成交/);
+    assert.match(props.what.description, /withdraw.*host.*主办.*join.*赴约/);
+    assert.match(props.party_id.description, /撤回join必填原id.*host禁填/);
 
     const socialDesc = LIFE_DESCRIBE.tools.find((t) => t.name === 'life_social');
     assert.ok(socialDesc);
@@ -322,6 +354,42 @@ test('3. 72h 边际递减 100% -> 60% -> 30%，历史上限 20 去重，7 类彩
   assert.notEqual(npcs[0].displayName, npcs[1].displayName);
 });
 
+test('原号余件补拍后单独退还原件，同图才合堆，绑定冲突不得改写库存', () => {
+  const base = { id: 'card', name: '中轴线铜版明信片套', catalogId: 'bj_axis_cards', city: '北京', category: 'souvenir', charges: 1 };
+  for (const [oldPhoto, nowPhoto] of [[null, 'A'], ['A', 'B'], ['A', null], ['A', 'A'], [null, null]]) {
+    const row = { ...base, giftedPhotoId: nowPhoto };
+    const bag = { specialties: [row] };
+    const pending = { hold: { kind: 'specialty', item: { ...base, giftedPhotoId: oldPhoto } },
+      intent: { giftKind: 'specialty', giftName: base.name } };
+    assert.ok(releasePartyGift(bag, pending));
+    assert.equal(row.giftedPhotoId, nowPhoto);
+    assert.equal(row.charges, oldPhoto === nowPhoto ? 2 : 1);
+    assert.equal(bag.specialties.at(-1).giftedPhotoId, oldPhoto);
+    assert.equal(new Set(bag.specialties.map(i => i.id)).size, oldPhoto === nowPhoto ? 1 : 2);
+  }
+  for (const conflict of [{ nonResellable: true }, { tripId: '另一趟' }, { lockedInCabinet: true }, { unverifiedBatch: true }]) {
+    const bag = { specialties: [{ ...base, ...conflict }] };
+    assert.equal(releasePartyGift(bag, { hold: { kind: 'specialty', item: base },
+      intent: { giftKind: 'specialty', giftName: base.name } }), false);
+    assert.deepEqual(bag.specialties, [{ ...base, ...conflict }]);
+  }
+});
+
+test('赴约仅暂存所选实例，退礼遇撞号不动同名菜或其他批次', () => {
+  const item = { id: 'target', recipeId: 'one', cookedAt: 't1', name: '西红柿炖牛腩', qty: 1 };
+  const bag = { cookedDishes: [{ ...item, id: 'other', qty: 3 }, item] };
+  const gift = checkPartyGift(bag, 'target', () => 46, () => 0);
+  const pending = { hold: gift.hold, intent: { giftKind: 'dish', giftName: item.name } };
+  assert.equal(gift.consume(), true);
+  assert.deepEqual(bag.cookedDishes.map(d => d.qty), [3]);
+  bag.cookedDishes.push({ ...item, recipeId: 'two', qty: 2 });
+  assert.equal(releasePartyGift(bag, pending), false);
+  assert.deepEqual(bag.cookedDishes.map(d => d.qty), [3, 2]);
+  bag.cookedDishes.pop();
+  assert.equal(releasePartyGift(bag, pending), true);
+  assert.deepEqual(bag.cookedDishes[1], { ...item, qty: 1 });
+});
+
 test('4. Hub 联机契约实码对齐：host/pool/join/status/cancel 与 inbox_events 异步消费（npcFallback 自动补位）', async () => {
   const prevFetch = globalThis.fetch;
   const calls = [];
@@ -401,11 +469,12 @@ test('4. Hub 联机契约实码对齐：host/pool/join/status/cancel 与 inbox_e
     const social = ctx.world.tools().find((t) => t.name === 'life_social');
 
     // host
-    const hostRes = await social.handler({ kind: 'party', action: 'host', where: 'global', what: '星空茶会', note: '带个故事来', seats: 4 });
+    const hostRes = await social.handler({ kind: 'party', action: 'host', where: 'global', what: '星空茶会', note: '带个故事来', seats: 8 });
     assert.match(hostRes.text, /pty_hub_1/);
     const hostCall = calls.find((c) => c.url.endsWith('/v1/party/host'));
     assert.ok(hostCall.headers['Idempotency-Key']);
-    assert.equal(hostCall.body.maxGuests, 4);
+    assert.equal(hostCall.body.maxGuests, 8);
+    assert.match(hostRes.text, /席位 8 位/);
     assert.equal(st.money.ownCash, 170);
 
     // 活跃聚会存在时 overview_widgets 才渲染
@@ -415,6 +484,9 @@ test('4. Hub 联机契约实码对齐：host/pool/join/status/cancel 与 inbox_e
     // pool
     const poolRes = await social.handler({ kind: 'party', action: 'pool', where: 'same_town' });
     assert.match(poolRes.text, /夏至凉茶/);
+    assert.match(poolRes.text, /本次列出 1 场，每桌最多 8 位来宾，主办另计/);
+    assert.doesNotMatch(poolRes.text, /共 1 场/);
+    assert.match(social.parameters.properties.party_id.description, /status汇总本人/);
 
     // join
     const joinRes = await social.handler({ kind: 'party', action: 'join', party_id: 'pty_other', gift: '西红柿炖牛腩' });
@@ -609,9 +681,10 @@ test('6. 只读面板防 XSS（esc）、聚会卡与「？」弹窗、零操作�
     assert.equal(snap.uiV2.modSlotCards.some((c) => c.modId === 'party_active_overview'), false, '无活跃聚会时不得输出 overview_widgets');
     assert.ok(snap.uiV2.partySummary && snap.uiV2.partySummary.history.length === 1);
 
+    snap.uiV2.partySummary.activeHosted = { theme: '小聚', maxGuests: 8, guestCount: 7, remainingMinutes: 10 };
     const doc = makeDom();
     globalThis.document = doc;
-    const panelMod = await import(`../web/panel-3.17.1-cdcaefce3fb7.js?party=${Date.now()}`);
+    const panelMod = await import(`../${pkg.cortico.webUiClient}?party=${Date.now()}`);
     assert.equal(panelMod.MOD_SLOT_HELP_KEY.party_active_overview, 'growth_social_party');
     assert.ok(panelMod.HELP_TOPICS.growth_social_party);
     const root = doc.createElement('div');
@@ -629,6 +702,7 @@ test('6. 只读面板防 XSS（esc）、聚会卡与「？」弹窗、零操作�
     const partyHeading = findAll(root, (n) => n.tagName === 'H3' && n.textContent.includes('邻里聚会与贺岁茶会'));
     assert.ok(partyHeading.length >= 1, 'growth -> social 应渲染聚会卡标题');
     const fullText = root.textContent;
+    assert.match(fullText, /席位 7\/8/);
     // P2-1：el() 使用 textContent，不出现 &lt;/&quot;/&amp; 双重转义字面量；HTML 仍仅作纯文本展示
     assert.equal(fullText.includes('&lt;img src=x'), false, 'textContent 路径不得双重转义为 &lt;');
     assert.equal(fullText.includes('&quot;'), false, 'textContent 路径不得双重转义为 &quot;');
@@ -636,7 +710,7 @@ test('6. 只读面板防 XSS（esc）、聚会卡与「？」弹窗、零操作�
     assert.ok(fullText.includes('宾客"引号"'), '正常引号应原样渲染');
     assert.ok(fullText.includes('茶会<img src=x onerror=1>'), '动态文本经 textContent 安全原样显示');
     // 确认 innerHTML 路径仍保留 esc() 防 XSS（静态检查 panel 源代码）
-    const panelSrc = readFileSync(new URL('../web/panel-3.17.1-cdcaefce3fb7.js', import.meta.url), 'utf8');
+    const panelSrc = readFileSync(new URL('../' + pkg.cortico.webUiClient, import.meta.url), 'utf8');
     assert.match(panelSrc, /const esc = \(v\) =>/, '保留 esc() 辅助函数供 innerHTML 路径使用');
     // 检查聚会卡本身零操作按钮（仅保留标题旁「？」帮助按钮）
     const pCardNode = findAll(root, (n) => n.className === 'lf-card' && n.textContent.includes('邻里聚会与贺岁茶会'))[0];
@@ -769,7 +843,20 @@ test('7. 返修回归（P1-1/P1-2/P1-3/P2-2）：节庆取消足额退 ¥50、�
     st.money.cash = 100;
     const social = ctx.world.tools().find((t) => t.name === 'life_social');
 
-    // P1-1：清空 activeHosted 后 cancel 节庆 ¥50 聚会，从 hubPartyStatus 拉真实 hostFeeOwn=50 全额退回
+    // P1-1：原夹具仅伪造城服空桌，没有本档支出。先验未付款零入账，再实际开桌并清掉展示缓存。
+    globalThis.fetch = async () => Response.json({ ok: true, data: {
+      partyId: 'pty_other_save', hostPetId: 'pet_me', hostFeeOwn: 50, status: 'cancelled', refundAllowed: true,
+    } });
+    const foreign = await social.handler({ kind: 'party', action: 'cancel', party_id: 'pty_other_save' });
+    assert.match(foreign.text, /原支付档/);
+    assert.equal(st.money.ownCash, 100);
+    st.money.ownCash = st.money.cash = 150;
+    globalThis.fetch = async (_url, init) => Response.json({ ok: true, data: {
+      ...JSON.parse(init.body), partyId: 'pty_fest_50', hostPetId: 'pet_me', status: 'open', guestCount: 0,
+    } }, { status: 201 });
+    await social.handler({ kind: 'party', action: 'host', what: '除夕守岁宴' });
+    assert.equal(st.money.ownCash, 100);
+    st.partyState.activeHosted = null;
     globalThis.fetch = async (url) => {
       const u = String(url);
       const j = (data, status = 200) => new Response(JSON.stringify({ ok: true, data }), { status, headers: { 'content-type': 'application/json' } });
@@ -794,7 +881,11 @@ test('7. 返修回归（P1-1/P1-2/P1-3/P2-2）：节庆取消足额退 ¥50、�
     assert.match(cancelRes.text, /¥50/);
     assert.equal(st.money.ownCash, 150, 'activeHosted 缺失时取消节庆聚会须足额退回 ¥50');
 
-    // P1-3a：host 遇 500 保留 pendingHost，后续 status 确认未落库 -> 原路退费清凭据且不重退
+    st.partyState.refundedPartyIds = Array.from({ length: 60 }, (_, i) => 'recent-' + i);
+    await social.handler({ kind: 'party', action: 'cancel', party_id: 'pty_fest_50' });
+    assert.equal(st.money.ownCash, 150, '最近退款 ID 被裁切也不能二次入账');
+
+    // P1-3a：host 遇 500 保留 pendingHost，查无仍待核，显式封单确认未成交后原路退费且不重退
     st.money.ownCash = 100;
     st.money.cash = 100;
     st.partyState.activeHosted = null;
@@ -813,24 +904,47 @@ test('7. 返修回归（P1-1/P1-2/P1-3/P2-2）：节庆取消足额退 ¥50、�
     assert.match(h500.text, /对账凭据/);
     assert.ok(st.partyState.pendingHost, '500 后必须保留 pendingHost');
     assert.equal(st.money.ownCash, 50, '预扣 ¥50 未盲退');
-    const stRefund = await social.handler({ kind: 'party', action: 'status' });
+    const unknown = await social.handler({ kind: 'party', action: 'status' });
+    assert.match(unknown.text, /待核实/);
+    assert.doesNotMatch(unknown.text, /当前没有开放中的主办聚会|开茶会（联机/);
+    assert.equal(st.money.ownCash, 50, '空列表不能证明未成交');
+    const key = st.partyState.pendingHost.idemKey;
+    const before = JSON.stringify(st.partyState);
+    let posts = 0;
+    globalThis.fetch = async () => { posts++; return Response.json({ ok: false }); };
+    for (const opts of [{}, { what: 'host', party_id: 'other' }, { what: 'join' }, { what: 'host', note: 'wrong' }]) {
+      const wrong = await social.handler({ kind: 'party', action: 'withdraw', ...opts });
+      assert.match(wrong.text, /status.*host.*join.*party_id/);
+      assert.equal(JSON.stringify(st.partyState), before);
+    }
+    assert.equal(posts, 0);
+    globalThis.fetch = async (url, init) => {
+      assert.ok(String(url).endsWith('/v1/party/close-request'));
+      assert.equal(init.headers['Idempotency-Key'], key);
+      return Response.json({ ok: true, data: { operation: 'host', key, petId: 'pet_me', state: 'closed' } });
+    };
+    const stRefund = await social.handler({ kind: 'party', action: 'withdraw', what: 'host' });
     assert.match(stRefund.text, /原路退回/);
     assert.equal(st.partyState.pendingHost, null);
     assert.equal(st.money.ownCash, 100, '确认未落库后全额退回 ¥50');
+    globalThis.fetch = async () => Response.json({ ok: true, data: { activeHosted: null, openParties: [], recentParties: [] } });
     await social.handler({ kind: 'party', action: 'status' });
     assert.equal(st.money.ownCash, 100, '再次查 status 不重复退款');
 
+    let firstRead = true;
     // P1-3b：host 遇 500 保留 pendingHost，后续 status 确认服务端已落库 -> 同步 activeHosted、补写账本并清凭据
     globalThis.fetch = async (url) => {
       const u = String(url);
       if (u.endsWith('/v1/party/host')) {
         return new Response(JSON.stringify({ ok: false, error: { code: 'SERVER_ERROR', message: 'timeout' } }), { status: 502, headers: { 'content-type': 'application/json' } });
       }
-      if (u.endsWith('/v1/party/status')) {
+      if (u.endsWith('/v1/party/receipt?operation=host')) {
+        if (firstRead) { firstRead = false; return Response.json({ ok: false }, { status: 503 }); }
         return new Response(JSON.stringify({
           ok: true,
           data: {
-            activeHosted: {
+            operation: 'host', petId: 'pet_me', state: 'committed', key: st.partyState.pendingHost.idemKey,
+            party: {
               partyId: 'pty_recovered_1', hostPetId: 'pet_me', townId: 'lanzhou', scope: 'same_town',
               theme: '除夕重连茶会', festivalId: 'chuxi', note: '', maxGuests: 3, guestCount: 0,
               remainingSeats: 3, status: 'open', hostFeeOwn: 50, summary: {},

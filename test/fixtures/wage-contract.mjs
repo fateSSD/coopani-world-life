@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { assertScheduleSnapshot } from './schedule-contract.mjs';
+import { applyPartyCopy, applyWithdrawCopy, assertScheduleSnapshot } from './schedule-contract.mjs';
 
-// Only the two wage tools changed since 3.17.1. Keep the full legacy chain in
-// schedule-contract untouched. The current and restored bytes must both match.
+// Check the combined snapshot, then independently recover the original wage and party snapshots.
 export function wageTools(tools, revert = false) {
   return tools.map((tool) => {
     const work = tool.name === 'life_work';
@@ -48,6 +47,10 @@ export function assertWageSnapshot(file, bytes) {
   if (file !== 'describe.json') return assertScheduleSnapshot(file, bytes);
   const crlf = bytes.includes(13);
   assert.equal(createHash('sha256').update(bytes).digest('hex'), crlf
+    ? '2397fb3b2104eaf960a9da2a5975059354450de5d7baa63e8a9efa1eb9dc7708'
+    : '32de40402f01e2ba690dc90eb29b456dd0d6324b05c206ce94306cb3b9b77a3c');
+  const wageOnly = applyPartyCopy(applyWithdrawCopy(bytes.toString('utf8'), true), true);
+  assert.equal(createHash('sha256').update(wageOnly).digest('hex'), crlf
     ? '0f01256f64b6639fa40906c86d2b8a77671d20f3c56412a4700a9f31f9281348'
     : 'fead6ba337c3c5e6b90c425fcb994c56ae04df1e70aaecb727329c121c22fea9');
   const current = JSON.parse(bytes.toString('utf8'));

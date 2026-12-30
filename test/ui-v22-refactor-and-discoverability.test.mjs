@@ -13,10 +13,13 @@ import { weeklyVenueSchedule } from '../src/hobbies-comp.ts';
 import { barometerCard } from '../src/whale.ts';
 import { buildPartyOverviewSlotCard } from '../src/party.ts';
 import { buildUiSnapshotV2 } from '../src/ui-v2.ts';
-import panelMod, { HELP_TOPICS } from '../web/panel-3.17.1-cdcaefce3fb7.js';
+import pkg from '../package.json' with { type: 'json' };
+
+const panelUrl = new URL('../' + pkg.cortico.webUiClient, import.meta.url);
+const { default: panelMod, HELP_TOPICS } = await import(panelUrl);
 
 const { panels } = panelMod;
-const panelSrc = readFileSync(new URL('../web/panel-3.17.1-cdcaefce3fb7.js', import.meta.url), 'utf8');
+const panelSrc = readFileSync(panelUrl, 'utf8');
 const FORBIDDEN = /她|\b(she|her|hers)\b|芦花塘|\u{1FA99}/iu;
 
 function makeDom() {

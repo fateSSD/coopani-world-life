@@ -11,10 +11,13 @@
  */
 
 import { createHash } from 'node:crypto';
+import type { LifeState } from './state.ts';
+import { addSpecialtyItem, cookedDishStackKey, normCookedDishes } from './farm.ts';
 import { creditWallet, type MoneyState } from './wallet.ts';
 import { applyMoodFacetDelta, computeMoodBaselineOpts, computeTotalMood, defaultMoodFacets, type MoodFacets } from './mood-facets.ts';
 import type { UiSlotCardPayload } from './ui-v2.ts';
 
+const PARTY_MAX_GUESTS = 8;
 export const PARTY_REGULAR_FEE = 30;
 export const PARTY_FESTIVAL_FEE = 50;
 export const PARTY_MIN_GIFT_VALUE = 15;
@@ -77,6 +80,7 @@ export interface PartyActiveHosted {
   expiresAt: string;
   createdAt: string;
   mode: 'hub' | 'offline';
+  canCancel?: boolean;
   /** 本次聚会主办费在日桶的冲正凭据键（取消退款时按原日冲正一次）。 */
   curiositySpendKey?: string;
 }
@@ -103,6 +107,9 @@ export interface PartySummaryRecord {
 }
 
 export interface PartyPendingHost {
+  petId?: string;
+  hubUrl?: string;
+  note?: string;
   idemKey: string;
   fee: number;
   theme: string;
@@ -113,15 +120,79 @@ export interface PartyPendingHost {
   curiositySpendKey?: string;
 }
 
+type Dish = LifeState['cookedDishes'][number];
+type Specialty = NonNullable<LifeState['specialties']>[number];
+type PartyGiftHold = { kind: 'dish'; item: Dish } | { kind: 'specialty'; item: Specialty };
+export interface PartyPendingJoin {
+  idemKey: string;
+  petId: string;
+  hubUrl: string;
+  intent: {
+    partyId: string; giftName: string; giftValue: number; giftKind: 'dish' | 'specialty' | '';
+    newbieExempt: boolean; note: string;
+  };
+  hold?: PartyGiftHold;
+  /** 收到明确业务拒绝，但原物尚未安全放回。 */
+  refused?: boolean;
+}
+
+/** 暂存的一份已离开可用库存。只归还原实例，撞号或改批次绝不按同名归还。 */
+export function releasePartyGift(state: LifeState, pending: PartyPendingJoin): boolean {
+  const { hold, intent } = pending;
+  if (!hold) return intent.newbieExempt && !intent.giftKind;
+  if (!hold.item?.id || hold.item.nonResellable || hold.kind !== intent.giftKind || hold.item.name !== intent.giftName) return false;
+  if (hold.kind === 'dish' && hold.item.qty === 1) {
+    const found = state.cookedDishes.filter(d => d.id === hold.item.id);
+    const row = found[0];
+    if (found.length > 1) return false;
+    if (row) {
+      const [current, original] = normCookedDishes([row, hold.item]);
+      if (!current || !original || current.cookedAt !== original.cookedAt || current.orderId !== original.orderId
+        || cookedDishStackKey(current) !== cookedDishStackKey(original)) return false;
+    }
+    if (row) row.qty += 1;
+    else state.cookedDishes.push(hold.item);
+    return true;
+  }
+  if (hold.kind !== 'specialty' || hold.item.charges !== 1 || hold.item.lockedInCabinet) return false;
+  const item = hold.item;
+  const bag = state.specialties ??= [];
+  const found = bag.filter(s => s.id === item.id);
+  const row = found[0];
+  const display = state.homeDecor?.travelDisplaySlots ?? [];
+  if (display.some(s => s.instanceId === item.id || (item.giftedPhotoId && s.giftedPhotoId === item.giftedPhotoId))
+    || (item.giftedPhotoId && bag.some(s => s !== row && s.giftedPhotoId === item.giftedPhotoId))) return false;
+  if (found.length > 1 || (row && (row.catalogId !== item.catalogId || row.name !== item.name
+    || row.category !== item.category || row.tripId !== item.tripId || row.city !== item.city
+    || !!row.unverifiedBatch !== !!item.unverifiedBatch || !!row.inferredCatalog !== !!item.inferredCatalog
+    || row.lockedInCabinet || row.nonResellable))) return false;
+  // 只向原实例退还。余件补拍后，沿用入袋规则分配独立实例，不能把新合照带给暂存件。
+  const count = found.length;
+  addSpecialtyItem(found, item);
+  if (found.length > count) {
+    const restored = found[count]!;
+    if (bag.some(s => s.id === restored.id) || display.some(s => s.instanceId === restored.id)) return false;
+    bag.push(restored);
+  } else if (!row) return false;
+  return true;
+}
+
 export interface PartyRuntimeState {
+  pendingJoin?: PartyPendingJoin;
   activeHosted?: PartyActiveHosted | null;
   pendingHost?: PartyPendingHost | null;
+  /** 回切旧端可能又预扣一笔。按原键保留所有未决单，不受纪要数量限制。 */
+  otherHosts?: PartyPendingHost[];
   /** 本地原支付身份：仅同 partyId 可恢复该场聚会的日额冲正凭据，不关联其他聚会/真人交易。 */
   partySpendKeys?: Record<string, string>;
   rewardTimestamps: number[];
   history: PartySummaryRecord[];
   pendingCancelIds: string[];
   refundedPartyIds: string[];
+}
+
+export function pendingPartyHosts(ps: PartyRuntimeState): PartyPendingHost[] {
+  return ps.pendingHost ? [ps.pendingHost, ...(ps.otherHosts ?? [])] : [];
 }
 
 export function freshPartyState(): PartyRuntimeState {
@@ -150,6 +221,11 @@ function normInt(v: unknown, min: number, max: number, fallback: number): number
   const n = Math.round(Number(v));
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, n));
+}
+
+/** 来宾席位不含主办。未指定时沿用旧场次及 Hub 的默认值。 */
+export function normPartySeats(value: unknown): number {
+  return normInt(value, 2, PARTY_MAX_GUESTS, 3);
 }
 
 function normGuestRecord(raw: unknown): PartyGuestRecord | null {
@@ -204,7 +280,7 @@ function normSummaryRecord(raw: unknown): PartySummaryRecord | null {
   const theme = normStr(o.theme, 40);
   if (!partyId || !theme) return null;
   const guests = Array.isArray(o.guests)
-    ? o.guests.map(normGuestRecord).filter((x): x is PartyGuestRecord => x !== null).slice(0, 8)
+    ? o.guests.map(normGuestRecord).filter((x): x is PartyGuestRecord => x !== null).slice(0, PARTY_MAX_GUESTS)
     : [];
   const highlights = Array.isArray(o.eggHighlights)
     ? o.eggHighlights
@@ -219,7 +295,7 @@ function normSummaryRecord(raw: unknown): PartySummaryRecord | null {
         };
       })
       .filter((x): x is { guestPetId: string; displayName: string; eggType: string; label: string } => Boolean(x && x.label))
-      .slice(0, 8)
+      .slice(0, PARTY_MAX_GUESTS)
     : [];
   const scope: PartyScope = o.scope === 'global' ? 'global' : 'same_town';
   const settleReason = o.settleReason === 'full' || o.settleReason === 'offline' || o.settleReason === 'early'
@@ -237,8 +313,8 @@ function normSummaryRecord(raw: unknown): PartySummaryRecord | null {
     theme,
     festivalId: normStr(o.festivalId, 40),
     note: normStr(o.note, 160),
-    maxGuests: normInt(o.maxGuests, 2, 4, 3),
-    guestCount: normInt(o.guestCount, 0, 8, guests.length),
+    maxGuests: normPartySeats(o.maxGuests),
+    guestCount: normInt(o.guestCount, 0, PARTY_MAX_GUESTS, guests.length),
     hostFeeOwn: normInt(o.hostFeeOwn, 0, 500, PARTY_REGULAR_FEE),
     npcFallback: Boolean(o.npcFallback),
     settleReason,
@@ -260,42 +336,48 @@ export function normPartyState(raw: unknown): PartyRuntimeState | undefined {
     const theme = normStr(a.theme, 40);
     if (partyId && theme) {
       const status = a.status === 'settled' || a.status === 'cancelled' ? a.status : 'open';
+      const maxGuests = normPartySeats(a.maxGuests);
       activeHosted = {
         partyId,
         scope: a.scope === 'global' ? 'global' : 'same_town',
         theme,
         festivalId: normStr(a.festivalId, 40),
         note: normStr(a.note, 160),
-        maxGuests: normInt(a.maxGuests, 2, 4, 3),
-        guestCount: normInt(a.guestCount, 0, 4, 0),
+        maxGuests,
+        guestCount: normInt(a.guestCount, 0, maxGuests, 0),
         hostFeeOwn: normInt(a.hostFeeOwn, 0, 500, PARTY_REGULAR_FEE),
         status,
         expiresAt: typeof a.expiresAt === 'string' && Number.isFinite(Date.parse(a.expiresAt)) ? a.expiresAt : new Date(0).toISOString(),
         createdAt: typeof a.createdAt === 'string' && Number.isFinite(Date.parse(a.createdAt)) ? a.createdAt : new Date(0).toISOString(),
         mode: a.mode === 'hub' ? 'hub' : 'offline',
+        ...(typeof a.canCancel === 'boolean' ? { canCancel: a.canCancel } : {}),
         ...(typeof a.curiositySpendKey === 'string' && a.curiositySpendKey ? { curiositySpendKey: a.curiositySpendKey.slice(0, 160) } : {}),
       };
     }
   }
-  let pendingHost: PartyPendingHost | null = null;
-  if (o.pendingHost && typeof o.pendingHost === 'object' && !Array.isArray(o.pendingHost)) {
-    const p = o.pendingHost as Record<string, unknown>;
+  const hosts = new Map<string, PartyPendingHost>();
+  for (const value of [o.pendingHost, ...(Array.isArray(o.otherHosts) ? o.otherHosts : [])]) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const p = value as Record<string, unknown>;
     const idemKey = normStr(p.idemKey, 100);
     const theme = normStr(p.theme, 40);
     const ts = Number(p.ts);
     if (idemKey && theme && Number.isFinite(ts) && ts > 0) {
-      pendingHost = {
+      if (hosts.has(idemKey)) continue;
+      hosts.set(idemKey, {
         idemKey,
+        ...(typeof p.petId === 'string' ? { petId: p.petId, hubUrl: String(p.hubUrl ?? ''), note: normStr(p.note, 160) } : {}),
         fee: normInt(p.fee, 0, 500, PARTY_REGULAR_FEE),
         theme,
         festivalId: normStr(p.festivalId, 40),
         scope: p.scope === 'global' ? 'global' : 'same_town',
-        maxGuests: normInt(p.maxGuests, 2, 4, 3),
+        maxGuests: normPartySeats(p.maxGuests),
         ts: Math.round(ts),
         ...(typeof p.curiositySpendKey === 'string' && p.curiositySpendKey ? { curiositySpendKey: p.curiositySpendKey.slice(0, 160) } : {}),
-      };
+      });
     }
   }
+  const [pendingHost = null, ...otherHosts] = hosts.values();
   const rewardTimestamps = Array.isArray(o.rewardTimestamps)
     ? o.rewardTimestamps.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0).slice(-32)
     : [];
@@ -327,6 +409,9 @@ export function normPartyState(raw: unknown): PartyRuntimeState | undefined {
   return {
     activeHosted,
     pendingHost,
+    ...(otherHosts.length ? { otherHosts } : {}),
+    ...(o.pendingJoin && typeof o.pendingJoin === 'object' && (o.pendingJoin as PartyPendingJoin).intent?.partyId
+      ? { pendingJoin: o.pendingJoin as PartyPendingJoin } : {}),
     ...(spendEntries.length ? { partySpendKeys: Object.fromEntries(spendEntries) } : {}),
     rewardTimestamps,
     history,
@@ -521,6 +606,7 @@ export function pickLocalNpcGuests(
 }
 
 export interface PartyGiftCheckResult {
+  hold?: PartyGiftHold;
   ok: boolean;
   reason?: string;
   giftName?: string;
@@ -535,10 +621,7 @@ export interface PartyGiftCheckResult {
  * 消耗仅减少本人数量/次数，绝不流入主办可转卖库存。
  */
 export function checkPartyGift(
-  state: {
-    cookedDishes?: Array<{ id: string; recipeId?: string; name: string; qty: number; suggestedPrice?: number; nonResellable?: boolean }>;
-    specialties?: Array<{ id: string; catalogId?: string; name: string; charges: number; nonResellable?: boolean; lockedInCabinet?: boolean }>;
-  },
+  state: { cookedDishes?: Array<Dish & { suggestedPrice?: number }>; specialties?: Specialty[] },
   giftQuery: string,
   lookupDishPrice: (name: string, recipeId?: string) => number,
   lookupSpecialtyPrice: (name: string, catalogId?: string) => number,
@@ -565,8 +648,9 @@ export function checkPartyGift(
       giftName: target.name,
       giftValue: val,
       giftKind: 'dish',
+      hold: { kind: 'dish', item: { ...target, qty: 1 } },
       consume: () => {
-        if (!state.cookedDishes) return false;
+        if (!target.id || !state.cookedDishes || state.cookedDishes.filter(row => row.id === target.id).length !== 1) return false;
         const idx = state.cookedDishes.findIndex((d) => d === target && d.qty > 0);
         if (idx < 0) return false;
         state.cookedDishes[idx]!.qty -= 1;
@@ -592,8 +676,9 @@ export function checkPartyGift(
       giftName: target.name,
       giftValue: val,
       giftKind: 'specialty',
+      hold: { kind: 'specialty', item: { ...target, charges: 1 } },
       consume: () => {
-        if (!state.specialties) return false;
+        if (!target.id || !state.specialties || state.specialties.filter(row => row.id === target.id).length !== 1) return false;
         const idx = state.specialties.findIndex((s) => s === target && s.charges > 0);
         if (idx < 0) return false;
         state.specialties[idx]!.charges -= 1;
@@ -712,8 +797,13 @@ export function refundCancelledParty(
   return { refunded: amt, alreadyRefunded: false };
 }
 
+export function partyAvailability(active: PartyActiveHosted, nowMs: number) {
+  const expired = Date.parse(active.expiresAt) <= nowMs;
+  return { expired, canCancel: !expired && active.guestCount === 0 && active.canCancel !== false };
+}
+
 export interface PartyPanelView {
-  activeHosted: (PartyActiveHosted & { scopeLabel: string; remainingMinutes: number }) | null;
+  activeHosted: (PartyActiveHosted & { scopeLabel: string; remainingMinutes: number; expired: boolean; canCancel: boolean }) | null;
   history: Array<PartySummaryRecord & { scopeLabel: string; reasonLabel: string }>;
   recent72hCount: number;
   nextRewardPct: number;
@@ -727,6 +817,7 @@ export function buildPartyPanelView(
   const active = partyState?.activeHosted && partyState.activeHosted.status === 'open'
     ? {
       ...partyState.activeHosted,
+      ...partyAvailability(partyState.activeHosted, nowMs),
       scopeLabel: partyState.activeHosted.scope === 'global' ? '全服' : '同城',
       remainingMinutes: Math.max(0, Math.round((Date.parse(partyState.activeHosted.expiresAt) - nowMs) / 60_000)),
     }
@@ -761,6 +852,7 @@ export function buildPartyOverviewSlotCard(
 ): UiSlotCardPayload | null {
   const active = partyState?.activeHosted;
   if (!active || active.status !== 'open') return null;
+  const { expired, canCancel } = partyAvailability(active, nowMs);
   const remMin = Math.max(0, Math.round((Date.parse(active.expiresAt) - nowMs) / 60_000));
   const remHours = Math.floor(remMin / 60);
   const remMins = remMin % 60;
@@ -770,7 +862,7 @@ export function buildPartyOverviewSlotCard(
     modId: 'party_active_overview',
     slot: 'overview_widgets',
     order: 4,
-    title: '进行中的邻里聚会',
+    title: expired ? '待收束的邻里聚会' : '进行中的邻里聚会',
     badgeText: scopeLabel,
     readOnly: true,
     blocks: [
@@ -791,9 +883,13 @@ export function buildPartyOverviewSlotCard(
       },
       {
         type: 'note',
-        text: active.guestCount >= 1
+        text: expired
+          ? '聚会已到期，不能取消退费。可请桌宠按到期结果收席，也可等待自动收束。'
+          : active.guestCount >= 1
           ? `异步挂起不占时间，等待期间可照常打工/出门/吃饭/串门；已有 ${active.guestCount} 位街坊入席，可随时对桌宠说「现在提前开席」，满员或 24h 到期也会自动收束。`
-          : '异步挂起不占时间，等待期间可照常打工/出门/吃饭/串门；当前无人入座，可随时取消退费，满员或 24h 到期也会自动收束。',
+          : canCancel
+            ? '异步挂起不占时间，等待期间可照常打工/出门/吃饭/串门。未到期空桌可取消退费，费用仅退原支付档。'
+            : '当前不能取消退费，请先核对聚会状态。',
       },
     ],
   };
