@@ -12,7 +12,7 @@ import { join } from 'node:path';
 
 const { LifeWorld } = await import('../src/world.ts');
 const { LIFE_DEFAULTS } = await import('../src/config.ts');
-const { freshState, snapshot, localDateKey, CITY_SPECIALTIES } = await import('../src/state.ts');
+const { freshState, normalize, snapshot, localDateKey, CITY_SPECIALTIES } = await import('../src/state.ts');
 const { evaluateStallPlan, consumeCookedDish } = await import('../src/farm.ts');
 const { WORKBENCH_RECIPES, addWorkOutputEntry } = await import('../src/recipes.ts');
 const { writeHubAuthAtomic } = await import('../src/hub-client.ts');
@@ -432,4 +432,43 @@ test('Bug-6 C: life.state 睡眠分支保留令牌并带醒点过期边界；ENV
   assert.equal(envMd.replace(/\r/g, '').length, 3054, 'ENV_PROMPT.md 静态预算必须与 城镇版 LF 基线 3054 字符一致');
   const descRaw = readFileSync(new URL('../describe.json', import.meta.url), 'utf8');
   assert.equal(JSON.parse(descRaw).prompts[0].content.replace(/\r\n/g, '\n').trim(), envMd.replace(/\r\n/g, '\n').trim());
+});
+
+test('特产实例撞上异物目录时，单独持有、再开档均不代售或发出 Hub 挂单', async t => {
+  const { hub, world, call } = await bootHubWorld(t);
+  const post = item => call('life_stall', { action: 'post', item, price: 20, stock: 1, use_pantry: false });
+  const marks = ['lz_bridge_mark', 'lanzhou_pottery_mark'].map(id => CITY_SPECIALTIES.find(d => d.id === id));
+  for (const [a, b] of [marks, [...marks].reverse()]) {
+    const other = { id: a.id, catalogId: b.id, name: b.name, category: b.category, city: b.city, charges: 1 };
+    world.state.specialties = [other];
+    const before = structuredClone(world.state.money);
+    for (const reload of [false, true]) {
+      if (reload) world.state = normalize(world.state, NOW);
+      const held = structuredClone(world.state.specialties);
+      const prior = hub.posts.length;
+      assert.match((await post(a.id)).text, /未扣库存.*life_buy.*use_specialty/);
+      assert.deepEqual(world.state.specialties, held);
+      assert.deepEqual(world.state.money, before);
+      assert.equal(hub.posts.length, prior);
+    }
+    const prior = hub.posts.length;
+    await post(world.state.specialties[0].id);
+    assert.equal(hub.posts.length, prior + 1);
+    assert.equal(hub.posts.at(-1).itemName, b.name);
+    assert.equal(world.state.specialties.length, 0);
+  }
+});
+
+test('同轮按全名明确出售时只按实物目录计本钱，不按实例号查价', async t => {
+  const ctx = await bootWorld();
+  t.after(ctx.cleanup);
+  for (const [price, paid] of [[20, 20], [30, 24]]) {
+    ctx.world.state.specialties = [{ id: 'lz_bridge_mark', catalogId: 'lanzhou_pottery_mark', name: '马家窑彩陶纹书签', city: '兰州', category: 'souvenir', charges: 1 }];
+    const before = ctx.world.state.money.ownCash;
+    const res = await ctx.call('life_stall', { action: 'post', item: '马家窑彩陶纹书签', price, stock: 1, use_pantry: false });
+    assert.match(res.text, /卖出.*马家窑彩陶纹书签.*库存本钱 20 元/);
+    assert.ok(res.text.includes('自有资金入账 ' + paid + ' 元'));
+    assert.equal(ctx.world.state.money.ownCash, before + paid - 2);
+    assert.equal(ctx.world.state.specialties.length, 0);
+  }
 });

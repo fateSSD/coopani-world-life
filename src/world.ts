@@ -121,7 +121,7 @@ import {
   EQUIP_MAINTAIN, equipMaintainName, CITY_SPECIALTIES, specialtiesForCity, normalizeCityName,
   advance, applyAct, applyMove, applyStreetMove, applySpend, applySwitchJob, applyWork, applyCert, applyRenewCert, applyLearn, applyGift, asleepRefusal, busyRefusal, freshState, isAsleep, isBusy, isCruiseJourney, isThemeCruiseJourney, isRiverCruiseJourney, isScenicTrainJourney, isCampervanJourney,
   applyMaintainEquip, applyBuySpecialty, applyUseSpecialty, activeSickCondition,
-  applyPlaceTravelDisplay, applyRemoveTravelDisplay, travelDisplaySlotInfo, collectedSouvenirCatalogIds, resolveCatalogId,
+  applyPlaceTravelDisplay, applyRemoveTravelDisplay, travelDisplaySlotInfo, collectedSouvenirCatalogIds, resolveCatalogId, specialtyConflicts,
   applyCabinetPlace, applyCabinetRemove, applyCabinetReplace, listCabinetCandidates, type CabinetArea,
   applyBuyHomeItem, applyPlaceHomeItem, applyEnrollCourse, applyAttendCourse, applyAllocateKnowledge, applyRhythmPrefer,
   beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, findStallSingleQuality, isOutputQualityId, qualityRank, formatHarvestItemsWithQuality, calcProfit20SellUnitPrice, solarTermOf,
@@ -3095,11 +3095,12 @@ export class LifeWorld implements World {
     };
     const q = String(rawItem || '').trim();
     const ql = q.toLowerCase();
-    if (this.state.retiredSpecialtyIds?.includes(ql)) {
-      return { ok: false, reason: '旧特产实例号重复，未扣库存。请用 life_buy(action="use_specialty") 查新实例号，核对后再摆摊。' };
+    const workshop = this.getWorkshopCatalog();
+    if (specialtyConflicts(this.state.specialties ?? [], this.state.retiredSpecialtyIds, workshop.specialties).has(ql)) {
+      return { ok: false, reason: '旧特产实例号重复或与其他特产的目录号或全名冲突，未扣库存。请用 life_buy(action="use_specialty") 查背包，核对后用唯一实例号填写 item 再摆摊。' };
     }
     const woId = String(rawWorkOutputId || '').trim();
-    const mergedSpecs = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog());
+    const mergedSpecs = getMergedSpecialties(CITY_SPECIALTIES, workshop);
     const cands: InvCand[] = [];
 
     for (const w of this.state.workOutputs ?? []) {
@@ -5135,7 +5136,7 @@ export class LifeWorld implements World {
           sp.charges -= take;
           remS -= take;
           const spCatalog = sp.catalogId || resolveCatalogId(sp) || sp.id;
-          const sDef = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((x) => x.id === spCatalog || x.id === sp.id);
+          const sDef = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((x) => x.id === spCatalog);
           const specCost = take * Math.max(1, sDef?.price ?? ctx.matchPrice);
           pantryUnitCostSum += specCost;
           cashOutlaySum += specCost;
@@ -22266,7 +22267,9 @@ export class LifeWorld implements World {
                 ...splitExpenseLedgerFields(sr.paid, sr.paid - allowancePaid, allowancePaid),
               }) : undefined;
               const next = sr.spec.useMode === 'pantry' ? '这是原料，不能直接享用。'
-                : '使用可传 life_buy(action="use_specialty",stall_id=' + JSON.stringify(sr.spec.id) + ')。';
+                : specialtyConflicts(draft.specialties ?? [], draft.retiredSpecialtyIds, wsSpecs).has(sr.spec.id.toLowerCase())
+                  ? '请用 life_buy(action="use_specialty") 查背包，选当前唯一实例号使用。'
+                  : '使用可传 life_buy(action="use_specialty",stall_id=' + JSON.stringify(sr.spec.id) + ')。';
               const placeDesc = sr.intoPantry ? '已收入储物篮做原料' : `共 ${sr.chargesAdded} 次可用，已收进随身特产包`;
               const knowTxt = sr.knowGained ? `，初识见识 +${sr.knowGained}` : '';
               return {
@@ -24159,7 +24162,7 @@ export class LifeWorld implements World {
           (sp) => sp.charges > 0 && !sp.lockedInCabinet && !sp.nonResellable && (sp.name === item || sp.name.includes(item) || item.includes(sp.name)),
         );
         const matchedSpecDef = identity.source === 'spec'
-          ? (mergedSpecs.find((sp) => (identity.catalogId && sp.id === identity.catalogId) || sp.name === item) ?? null)
+          ? (mergedSpecs.find((sp) => sp.id === identity.catalogId) ?? mergedSpecs.find((sp) => sp.name === item) ?? null)
           : hasBagSpec
             ? (mergedSpecs.find((sp) => sp.name === item || sp.name.includes(item) || item.includes(sp.name)) ?? null)
             : null;

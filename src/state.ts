@@ -1278,7 +1278,7 @@ export interface LifeState {
   jobStreak?: { day: string; labor: number; social: number; focus: number };
   /** 随身城市特产背包。 */
   specialties?: SpecialtyBagItem[];
-  /** 旧重号不能在拆堆、用尽或重开后改指目录、名称或另一实物。 */
+  /** 旧重号或与别种目录冲突的实例号，拆堆、用尽或重开后也不可复用。 */
   retiredSpecialtyIds?: string[];
   /** 已打卡收集过的城市特产 id 列表。 */
   specialtyCollected?: string[];
@@ -1432,7 +1432,7 @@ export function resolveCatalogId(item: { id?: string; name?: string; city?: stri
   const id = String(item?.id ?? '').trim();
   if (id) {
     const byId = CITY_SPECIALTIES.find((x) => x.id === id);
-    if (byId) return byId.id;
+    if (byId && (!item.name || byId.name === item.name)) return byId.id;
   }
   const name = String(item?.name ?? '').trim();
   const city = String(item?.city ?? '').trim();
@@ -3420,9 +3420,12 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
         const city = typeof o.city === 'string' && o.city ? o.city : '兰州';
         // 缺号行只能恢复真实的正整数库存，不把残片、坏类别或小数取整造货。
         if (o.id == null && (!o.name.trim() || !Number.isSafeInteger(o.charges) || cat !== validCat)) return null;
+        const retired = retiredSpecialtyIds.has(o.id?.trim().toLowerCase() ?? '');
+        // 旧版可能已把撞号的实例号推成目录号；不可沿用这条推断。
         const catalogId = typeof o.catalogId === 'string' && o.catalogId.trim()
+          && !(retired && o.inferredCatalog && o.catalogId === o.id)
           ? o.catalogId.trim()
-          : resolveCatalogId({ id: retiredSpecialtyIds.has(o.id?.trim().toLowerCase() ?? '') ? undefined : o.id, name: o.name, city });
+          : resolveCatalogId({ id: retired ? undefined : o.id, name: o.name, city });
         const catalogDef = CITY_SPECIALTIES.find((x) => x.id === catalogId);
         const unverified = o.unverifiedBatch || !Number.isSafeInteger(o.charges) || (cat !== undefined && cat !== validCat)
           || 'quality' in o || 'qty' in o;
@@ -3561,13 +3564,24 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
   return st;
 }
 
-function specialtyConflicts(bag: SpecialtyBagItem[], previous: string[] = []): Set<string> {
+const specialtyByCode = new Map(CITY_SPECIALTIES.map(d => [d.id.toLowerCase(), d]));
+const specialtyNames = new Set(CITY_SPECIALTIES.map(d => d.name.toLowerCase()));
+export function specialtyConflicts(
+  bag: SpecialtyBagItem[], previous: string[] = [], extraSpecialties?: readonly SpecialtyDef[],
+): Set<string> {
   const retired = new Set(previous.map(id => id.toLowerCase()));
   const seen = new Set<string>();
   for (const sp of bag) {
     if (typeof sp?.id !== 'string' || !sp.id.trim()) continue;
     const id = sp.id.trim().toLowerCase();
-    if (seen.has(id)) retired.add(id);
+    // 目录是独立的命名空间。即使该款已经用完，另一款也不能拿它的目录号当实例号。
+    const def = specialtyByCode.get(id) ?? extraSpecialties?.find(d => d.id.toLowerCase() === id);
+    const conflict = def && ((sp.catalogId && sp.catalogId !== def.id) || sp.name !== def.name
+      || (sp.category && sp.category !== def.category)
+      || (sp.city && def.city !== '通用' && normalizeCityName(sp.city) !== normalizeCityName(def.city)));
+    const otherName = typeof sp.name === 'string' && sp.name.toLowerCase() !== id
+      && (specialtyNames.has(id) || extraSpecialties?.some(d => d.name.toLowerCase() === id));
+    if (seen.has(id) || conflict || otherName) retired.add(id);
     seen.add(id);
   }
   // 3.17.0 可能已经仅为后件加过 -dup- 后缀，首件仍持有旧号。
@@ -10034,6 +10048,9 @@ export function applyPlaceTravelDisplay(state: LifeState, instanceId: string, no
   state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []);
   const slots = state.homeDecor.travelDisplaySlots ?? (state.homeDecor.travelDisplaySlots = []);
   const iid = String(instanceId || '').trim();
+  if (specialtyConflicts(state.specialties ?? [], state.retiredSpecialtyIds).has(iid.toLowerCase())) {
+    return { ok: false, reason: '旧实例号重复或与其他特产的目录号或全名冲突，未陈列。请刷新背包并选择当前唯一实例号。', slots: [...slots] };
+  }
   const item = (state.specialties ?? []).find((x) => x.id === iid && !x.lockedInCabinet);
   if (!item) return { ok: false, reason: '背包里没找到这件纪念品（可能在荣誉展示柜、旅行陈列角或已摆摊锁定）。', slots: [...slots] };
   if (item.category !== 'souvenir') {
@@ -10356,8 +10373,8 @@ function placeSouvenir(state: LifeState, area: CabinetArea, list: HonorCabinetEn
     return { ok: false, errorCode: 'NOT_NEIGHBOR', reason: '街坊珍藏角只收街坊手作，旅途纪念品请放荣誉展示柜。' };
   }
   const q = idOrName.trim();
-  if (state.retiredSpecialtyIds?.includes(q.toLowerCase())) {
-    return { ok: false, errorCode: 'AMBIGUOUS_ITEM', reason: '旧实例号重复，未入柜。请用 life_buy(action="use_specialty") 查询新实例号。' };
+  if (specialtyConflicts(state.specialties ?? [], state.retiredSpecialtyIds).has(q.toLowerCase())) {
+    return { ok: false, errorCode: 'AMBIGUOUS_ITEM', reason: '旧实例号重复或与其他特产的目录号或全名冲突，未入柜。请用 life_buy(action="use_specialty") 核对背包，从 life_item_use(mode="list") 选对应的 souvenir: 实例键。' };
   }
   const available = (state.specialties ?? []).filter((x) => x.category === 'souvenir' && x.charges > 0 && !x.lockedInCabinet);
   let sp = available.find((x) => x.id === q) ?? available.find((x) => x.name === q);
@@ -10625,8 +10642,9 @@ export function listCabinetCandidates(
         ...(score !== undefined ? { awardScore: score } : {}),
       }, anyCabinetEntry(state, (e) => e.kind === 'trophy' && (e.sourceId ?? e.id) === id) ? '奖杯已在展示柜里' : '');
     }
+    const retired = specialtyConflicts(state.specialties ?? [], state.retiredSpecialtyIds);
     for (const sp of state.specialties ?? []) {
-      if (sp.category !== 'souvenir' || sp.charges <= 0 || sp.lockedInCabinet) continue;
+      if (sp.category !== 'souvenir' || sp.charges <= 0 || sp.lockedInCabinet || !sp.id || retired.has(sp.id.trim().toLowerCase())) continue;
       const catalogId = sp.catalogId || resolveCatalogId(sp);
       const blocked = anyCabinetEntry(state, (e) => (e.sourceId ?? e.id) === sp.id) ? '已在展示柜里'
         : (decor?.travelDisplaySlots ?? []).some((e) => e.instanceId === sp.id || e.catalogId === catalogId) ? '正在旅行陈列角上（互斥）' : '';
@@ -10688,7 +10706,7 @@ export function applyUseSpecialty(
   const code = q.toLowerCase();
   const exactFor = (key: string) => held.filter(({ item, spec }) => item.id === key || item.name === key
     || spec?.id.toLowerCase() === key.toLowerCase() || ('qty' in item && item.itemId === key));
-  const retired = specialtyConflicts(allBag, state.retiredSpecialtyIds);
+  const retired = specialtyConflicts(allBag, state.retiredSpecialtyIds, extraSpecialties);
   const exact = exactFor(q);
   const known = catalog.filter(d => d.id.toLowerCase() === code || d.name === q);
   const matches = !q ? [] : exact.length || known.length ? exact : held.filter(({ item }) => item.name.includes(q));
@@ -10703,7 +10721,7 @@ export function applyUseSpecialty(
     && (rows.length === 1 || (rows.every(r => r.spec) && new Set(rows.map(batch)).size === 1))
     && !catalog.some(d => d.id.toLowerCase() === key.toLowerCase() && d !== rows[0].spec);
   if (!isUnambiguous(q, matches)) {
-    const why = !q ? '仅查看持有的特产' : retired.has(code) ? `旧实例号「${q}」重复，已停用，请核对现有实物再选`
+    const why = !q ? '仅查看持有的特产' : retired.has(code) ? `旧实例号「${q}」重复或与其他特产的目录号或全名冲突，已停用，请核对现有实物再选`
       : matches.length ? `「${q}」有歧义，暂不能选择，请核对以下实物`
       : known.length === 1 && known[0].useMode === 'pantry' ? `「${known[0].name}」是储物篮原料，不能直接享用`
       : `没有可用的「${known.length === 1 ? known[0].name : q}」`;

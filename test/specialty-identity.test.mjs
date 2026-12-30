@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freshState, normalize, applyUseSpecialty, applyCabinetRemove, applyRemoveTravelDisplay } from '../src/state.ts';
+import { freshState, normalize, applyUseSpecialty, applyCabinetPlace, applyPlaceTravelDisplay, applyCabinetRemove, applyRemoveTravelDisplay } from '../src/state.ts';
 import { unpackJourneyItem } from '../src/journey-unpack.ts';
 
 const t = new Date('2026-12-18T10:00:00+08:00');
@@ -133,4 +133,81 @@ test('旧目录号重复且缺 catalogId 时不反向认错物件，当轮选全
   assert.ok(fixed.specialties.every(r => r.inferredCatalog));
   assert.equal(use(raw, pottery.name).ok, true);
   assert.equal(use(load(raw), id).ok, false);
+});
+
+test('实例号与另一目录号混用时，两种顺序、用尽重开和旧柜格都不改指', () => {
+  for (const [a, b] of [[bridge, pottery], [pottery, bridge]]) {
+    const id = a.catalogId;
+    for (const reverse of [false, true]) {
+      const raw = bag({ ...a, id: 'good-B' }, { ...b, id, tripId: 'T', giftedPhotoId: 'P' });
+      raw.homeDecor.ownedIds.push('lr_cabinet_honor');
+      if (reverse) raw.specialties.reverse();
+      const s = load(raw);
+      const copy = structuredClone(s);
+      assert.equal(use(s, id).ok, false);
+      for (const key of [id, 'souvenir:' + id]) {
+        const r = applyCabinetPlace(s, 'honor', key, t);
+        assert.equal(r.errorCode, 'AMBIGUOUS_ITEM');
+        assert.match(r.reason, /life_buy.*use_specialty/);
+      }
+      assert.equal(applyPlaceTravelDisplay(s, id, t).ok, false);
+      assert.deepEqual(s.specialties, copy.specialties);
+      assert.deepEqual(s.homeDecor.honorCabinet, []);
+      assert.equal(use(s, 'good-B').name, a.name);
+      const reopened = load(load(s));
+      const [other] = reopened.specialties;
+      assert.notEqual(other.id, id);
+      assert.equal(other.tripId, 'T');
+      assert.equal(other.giftedPhotoId, 'P');
+      assert.equal(use(reopened, id).ok, false);
+      assert.equal(applyCabinetPlace(reopened, 'honor', 'souvenir:' + id, t).ok, false);
+      assert.ok(use(reopened, '').reason.includes('stall_id="' + other.id + '"'));
+      assert.equal(use(structuredClone(reopened), other.id).name, b.name);
+      assert.equal(applyPlaceTravelDisplay(structuredClone(reopened), other.id, t).entry.name, b.name);
+      assert.ok(applyCabinetPlace(reopened, 'honor', 'souvenir:' + other.id, t).ok);
+      assert.equal(load(reopened).homeDecor.honorCabinet[0].sourceId, other.id);
+    }
+
+    const old = bag({ ...b, id, lockedInCabinet: true, nonResellable: true, tripId: 'A' });
+    old.homeDecor.ownedIds.push('lr_cabinet_honor');
+    old.homeDecor.honorCabinet = [{ kind: 'souvenir', id: 'slot', sourceId: id, title: b.name, catalogId: b.catalogId }];
+    const s = load(load(old));
+    const [locked] = s.specialties;
+    assert.notEqual(locked.id, id);
+    assert.equal(s.homeDecor.honorCabinet[0].sourceId, locked.id);
+    assert.ok(locked.lockedInCabinet && locked.nonResellable);
+    assert.equal(applyCabinetRemove(s, 'honor', 'slot', t).ok, true);
+    assert.equal(s.specialties.length, 1);
+    assert.equal(use(s, id).ok, false);
+    assert.equal(use(s, locked.id).name, b.name);
+  }
+});
+
+test('只有一件时仍检查完整目录，兼容同物旧号与按旧实例误推过的目录', () => {
+  for (const [a, b] of [[bridge, pottery], [pottery, bridge]]) {
+    const id = a.catalogId;
+    const same = load(bag({ ...a, id, catalogId: undefined }));
+    assert.equal(same.specialties[0].id, id);
+    assert.equal(use(same, id).name, a.name);
+    for (const catalogId of [undefined, id]) {
+      const s = load(bag({ ...b, id, catalogId, inferredCatalog: true }));
+      assert.equal(s.specialties[0].catalogId, b.catalogId);
+      assert.equal(use(s, id).ok, false);
+      assert.equal(use(s, b.catalogId).name, b.name);
+    }
+  }
+});
+
+test('另一款的完整中文名也可能是旧实例号，不能误锁、耗用或在重开后改指', () => {
+  for (const [a, b] of [[bridge, pottery], [pottery, bridge]]) {
+    const raw = bag({ ...a, id: 'good-B' }, { ...b, id: a.name });
+    raw.homeDecor.ownedIds.push('lr_cabinet_honor');
+    const s = load(raw);
+    assert.equal(applyCabinetPlace(s, 'honor', a.name, t).ok, false);
+    assert.equal(use(s, 'good-B').name, a.name);
+    const left = load(s);
+    assert.equal(use(left, a.name).ok, false);
+    assert.equal(applyCabinetPlace(left, 'honor', 'souvenir:' + a.name, t).ok, false);
+    assert.equal(use(left, left.specialties[0].id).name, b.name);
+  }
 });
