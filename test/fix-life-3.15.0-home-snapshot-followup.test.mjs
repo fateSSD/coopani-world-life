@@ -123,7 +123,7 @@ async function loadPanel(tag) {
   const { doc } = makeDom();
   globalThis.document = doc;
   globalThis.window = { document: doc, localStorage: { getItem: () => null, setItem() {}, removeItem() {} } };
-  const mod = await import(`../web/panel-3.17.0.js?homeFollow=${tag}=${Date.now()}`);
+  const mod = await import(`../web/panel-3.17.1.js?homeFollow=${tag}=${Date.now()}`);
   return { doc, panels: mod.default.panels };
 }
 

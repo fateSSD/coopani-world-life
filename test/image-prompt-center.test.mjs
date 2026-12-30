@@ -481,7 +481,7 @@ test('14. UI 整合：成长 6 张只读预览条 + 扩展 3 胶囊 / center 只
       imagePromptSource: 'center', imageEnabled: true,
       imageApi: 'https://image.test/v1', imageKey: 'test', imageModel: 'm',
     });
-    const mod = await import(`../web/panel-3.17.0.js?ipcui=${Date.now()}`);
+    const mod = await import(`../web/panel-3.17.1.js?ipcui=${Date.now()}`);
     const panels = mod.default.panels;
 
     // growth 最多展示 6 张只读预览卡 + 指引到相册与拍照
