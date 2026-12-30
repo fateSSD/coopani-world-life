@@ -1057,6 +1057,32 @@ body.dark,
 }
 .lf-buff-toggle { border: 1px solid var(--reed-border); background: var(--reed-soft); color: var(--state-ok-text); font-size: 12px; padding: 2px 9px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
 .lf-hero-job { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-radius: 12px; background: var(--featured-grad); border: 1px solid var(--reed-border); margin-bottom: 10px; }
+.lf-cycle-card { border: 1px solid var(--border-soft); border-radius: 12px; background: var(--bg-card); padding: 10px 12px; margin-bottom: 10px; }
+.lf-cycle-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.lf-cycle-head-title { font-size: 13.5px; font-weight: 700; color: var(--text-primary); }
+.lf-cycle-head-sub { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }
+.lf-cycle-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.lf-cycle-grid[data-single="1"] { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 719px) { .lf-cycle-grid { grid-template-columns: minmax(0, 1fr); } }
+.lf-cycle-item { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 11px; background: var(--bg-canvas); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.lf-cycle-item.last-day { border-color: var(--state-warn-border); background: var(--state-warn-bg); }
+.lf-cycle-row1 { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.lf-cycle-title-wrap { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.lf-cycle-name { font-size: 13px; font-weight: 700; color: var(--text-primary); min-width: 0; overflow-wrap: anywhere; }
+.lf-cycle-badge { font-weight: 700; max-width: 100%; overflow-wrap: anywhere; }
+.lf-cycle-row2 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.lf-cycle-k, .lf-cycle-n { flex: 0 0 auto; white-space: nowrap; flex-shrink: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.lf-cycle-k { font-weight: 650; color: var(--text-primary); }
+.lf-cycle-n { color: var(--text-secondary); }
+.lf-cycle-track { flex: 1 1 auto; min-width: 44px; height: 8px; border-radius: 999px; background: var(--bg-subtle); overflow: hidden; }
+.lf-cycle-fill { height: 100%; border-radius: 999px; background: var(--reed-primary); transition: width .25s ease; }
+.lf-cycle-item.last-day .lf-cycle-fill { background: var(--state-warn); }
+.lf-cycle-row3 { font-size: 12px; color: var(--text-secondary); line-height: 1.4; min-width: 0; overflow-wrap: anywhere; }
+.lf-cycle-award { padding: 7px 10px; border-radius: 9px; background: var(--state-ok-ready-bg); border: 1px solid var(--state-ok-border); color: var(--state-ok-text); font-size: 12.5px; line-height: 1.45; margin-bottom: 8px; min-width: 0; overflow-wrap: anywhere; }
+.lf-cycle-award:last-child { margin-bottom: 0; }
+.lf-cycle-empty { font-size: 12.5px; color: var(--text-secondary); line-height: 1.45; min-width: 0; overflow-wrap: anywhere; }
+.lf-cycle-more { margin-top: 8px; padding-top: 7px; border-top: 1px dashed var(--border-soft); }
+.lf-cycle-more .lf-cycle-grid { margin-top: 8px; }
 .lf-display-empty-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 @media (max-width: 520px) { .lf-display-empty-grid { grid-template-columns: 1fr; } }
 .lf-display-empty-card { padding: 10px 12px; border-radius: 10px; background: var(--bg-subtle); border: 1px dashed var(--border-soft); font-size: 12px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 4px; }
@@ -1815,6 +1841,14 @@ function hydratePhotoImages(ctx, items, container, onOpenFactory, holderMap) {
 /* ---------------- 通用组件 1：吸顶双账户全局顶栏 (区分此刻位置与常驻主城) ---------------- */
 const FEATURE_GUIDE_STORAGE_KEY = 'life.featureGuideSeenVer';
 const FEATURE_GUIDE_ITEMS = Object.freeze([
+  Object.freeze({
+    id: 'cycle_bonus_natural_day',
+    title: '周期奖励按自然日计时 · 剩余天数一眼看清',
+    desc: '持证岗位周期奖励不再卡精确钟点，截止到最后一天 23:59 前都有效；生计页顶部新增醒目天数计时条，方便安排冲刺节奏。',
+    say: '对桌宠说：「看看职业档案里的周期奖还差几班、哪天截止，要不要顺手把这轮做满？」',
+    targetPanel: 'career',
+    targetSubTab: 'jobs',
+  }),
   Object.freeze({
     id: 'dressing_room',
     title: '换装间 · 挑好搭配直接拍',
@@ -3823,7 +3857,7 @@ const HELP_TOPICS = Object.freeze({
   }),
   career_profile: Object.freeze({
     title: '资质、手艺矩阵、共享日租与周期进度',
-    what: '汇总桌宠当前的执业证书、10 项真实手艺熟练度（音乐·声乐与美术·丹青独立拆分）、专业装备保养与连续出工周期奖金。',
+    what: '汇总桌宠当前的执业证书、10 项真实手艺熟练度（音乐·声乐与美术·丹青独立拆分）、专业装备保养与按自然日计算的周期奖励（详见「周期奖励与自然日计时」）。',
     how: [
       '艺术三系（音乐、美术、影像）8 件器材未买断时，可零押金走共享场地器材日租接活（完工从报酬抵扣），买断自有后免租并额外享 +8% 收益。',
       '报考音乐执业证、美术执业证或摄影证时，若对应领域学识超出门槛 15 点及以上，自动享报名费五折艺文奖学金（仅扣自有资金）。',
@@ -3831,6 +3865,18 @@ const HELP_TOPICS = Object.freeze({
       '本页为只读总览，考证、买装备、保养和出工都由桌宠在聊天中按自身条件自主安排。',
       '城邦加成里的地面驾驶薪酬仅适用于配送、网约车、代驾、路测与定制包车，不含航空飞行岗。',
     ],
+  }),
+  career_cycle_bonus: Object.freeze({
+    title: '周期奖励与自然日计时',
+    what: '说明持证岗位周期奖励的累计方式、自然日倒计时口径与发奖重置规则，方便结合每日出工节奏规划安排。',
+    how: [
+      '按自然日计窗口，不再卡几点几分：完成某一周期分组的第 1 班当天即记为第 1 天，含今天在内连续 N 个自然日内完成目标班数即可领奖；截止到最后一天 23:59 前都有效，不再按首班完工的精确钟点提前失效。',
+      '同组岗位合并计数：使用同一执业证书的岗位共用一条周期进度（音乐与美术执业证共用艺文执业周期），创意工坊自定义岗位各自独立计次。',
+      '跨午夜班次归属开工日：若在截止日当晚开工、次日凌晨收工，该班仍计入开工当天，不会因跨过零点而痛失奖金；早退或中途停工不计入周期班数。',
+      '达标自动发奖并开启下一轮：窗口内做满目标班数后，周期奖金自动入自有资金并记入家庭账本，同时清空本轮进度；次日再做同组岗位会自动开启新一轮计时。若到期未做满，旧进度清零，下次出工重新起算，没有任何扣罚。',
+      '出门旅行期间不累计也不扣罚：在途或外地停驻期间出工不计入居家周期；若原周期在旅途中自然到期会自动温柔清零，未到期归家则保留进度继续冲刺。',
+    ],
+    tip: '面板只做只读进度展示，是否接班与何时冲刺周期奖，始终由桌宠在对话中自主决定。',
   }),
   career_city_featured: Object.freeze({
     title: '本城特色职业与城市限定特产',
@@ -4403,7 +4449,7 @@ const SECTION_HELP_CATALOG = Object.freeze({
   home_market: ['home_furniture_market', 'home_overview'],
   home_farm: ['career_estate_dlc', 'career_farm_plots', 'career_ranch_pens', 'career_recent_harvests', 'career_farm_helper'],
   home_move: ['home_moves'],
-  career_jobs: ['career_profile', 'career_city_featured', 'career_available_jobs', 'career_academy_school', 'career_academy_tools_leave', 'career_academy_shift'],
+  career_jobs: ['career_profile', 'career_cycle_bonus', 'career_city_featured', 'career_available_jobs', 'career_academy_school', 'career_academy_tools_leave', 'career_academy_shift'],
   career_workbenches: ['career_kitchen_recipes', 'career_studios'],
   career_stalls: ['career_market_stall'],
   career_ad_plaza: ['ad_plaza'],
@@ -8290,6 +8336,125 @@ const panels = {
           if (lastWork) heroJobCard.append(el('p', 'lf-sec lf-wage', `最近出工 · ${lastWork.note}`));
           jobsSec.append(heroJobCard);
 
+          // --- 周期奖励自然日计时卡（首屏 600px 内置顶，完全以服务端下发视图为准） ---
+          const fmtCycleDeadline = (dayKey, todayKey) => {
+            if (!dayKey || !/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) return '';
+            const [y, m, day] = dayKey.split('-').map(Number);
+            const todayYear = (todayKey && /^\d{4}-\d{2}-\d{2}$/.test(todayKey)) ? Number(todayKey.slice(0, 4)) : y;
+            return y !== todayYear ? `${y} 年 ${m} 月 ${day} 日` : `${m} 月 ${day} 日`;
+          };
+          const cycleTodayKey = typeof d.cycleTodayKey === 'string' ? d.cycleTodayKey : '';
+          // 兼容提示：主路径完全消费后端下发的 jobCycleViews / jobCycleAwardedToday，老后端缺省时安全回落空态，严禁浏览器用 Date.now() 裸判过期。
+          const cycleViews = Array.isArray(d.jobCycleViews) ? d.jobCycleViews : [];
+          const cycleAwardedToday = Array.isArray(d.jobCycleAwardedToday) ? d.jobCycleAwardedToday : [];
+          const hasCycleCert = typeof d.hasCycleCert === 'boolean'
+            ? d.hasCycleCert
+            : ownedCerts.some((ct) => ct && ct.name && ct.name !== '健康证');
+
+          const cycleCard = el('div', 'lf-cycle-card');
+          cycleCard.setAttribute('data-cycle-timer-card', '1');
+          const cycleHead = el('div', 'lf-cycle-head');
+          cycleHead.append(
+            el('div', 'lf-cycle-head-title', '周期奖励计时'),
+            el('div', 'lf-cycle-head-sub', '按自然日计算（含今天）'),
+          );
+          cycleCard.append(cycleHead);
+
+          const buildCycleSubCard = (item) => {
+            const isLast = Boolean(item.isLastDay || Number(item.daysLeft) <= 1);
+            const box = el('div', isLast ? 'lf-cycle-item last-day' : 'lf-cycle-item');
+            box.setAttribute('data-cycle-item', '1');
+            if (isLast) box.setAttribute('data-cycle-last-day', '1');
+
+            const row1 = el('div', 'lf-cycle-row1');
+            const left = el('div', 'lf-cycle-title-wrap');
+            left.append(el('span', 'lf-cycle-name', item.groupLabel || '执业周期'));
+            if (Number(item.bonusAmount) > 0) {
+              left.append(el('span', 'lf-chip own', `奖 ¥${Math.round(Number(item.bonusAmount))}`));
+            }
+            const deadlineText = fmtCycleDeadline(item.expiresDay, cycleTodayKey);
+            const badgeText = isLast
+              ? '今天截止 · 23:59 前有效'
+              : `还剩 ${Math.max(1, Math.round(Number(item.daysLeft) || 1))} 天（含今天）${deadlineText ? `· 截至 ${deadlineText}` : ''}`;
+            const badge = el('span', isLast ? 'lf-chip warn lf-cycle-badge' : 'lf-chip good lf-cycle-badge', badgeText);
+            row1.append(left, badge);
+
+            const done = Math.max(0, Math.round(Number(item.shiftsDone) || 0));
+            const req = Math.max(1, Math.round(Number(item.requiredShifts) || 3));
+            const rem = Math.max(0, Number.isFinite(Number(item.remainingShifts)) ? Math.round(Number(item.remainingShifts)) : (req - done));
+            const pct = Math.max(0, Math.min(100, Math.round((done / req) * 100)));
+            const row2 = el('div', 'lf-cycle-row2');
+            const kEl = el('span', 'lf-cycle-k', `已做 ${done}/${req} 班`);
+            const track = el('div', 'lf-cycle-track');
+            const fill = el('div', 'lf-cycle-fill');
+            fill.style.width = `${pct}%`;
+            track.append(fill);
+            const nEl = el('span', 'lf-cycle-n', rem > 0 ? `还差 ${rem} 班` : '即将达标');
+            row2.append(kEl, track, nEl);
+
+            let tipLine = '';
+            if (isLast) {
+              if (!item.workedToday && rem <= 1) {
+                tipLine = Number(item.bonusAmount) > 0
+                  ? `今天完成最后一班即可领取 ¥${Math.round(Number(item.bonusAmount))} 奖金`
+                  : '今天完成最后一班即可领取本轮周期奖金';
+              } else {
+                tipLine = '今天为本轮最后一天，过期后下次出工将自动新开一轮';
+              }
+            } else if (item.canStillComplete === false) {
+              tipLine = '本轮可出工天数不足，到期后下次出工将自动新开一轮';
+            } else if (!item.workedToday) {
+              tipLine = '今日尚未出工，窗口内出工满班即可领奖';
+            } else {
+              tipLine = rem > 0
+                ? `今日已出工，明天起再做 ${rem} 班即可领奖`
+                : '今日已出工，下班满额即可领奖';
+            }
+            const row3 = el('div', 'lf-cycle-row3', tipLine);
+            box.append(row1, row2, row3);
+            return box;
+          };
+
+          for (const aw of cycleAwardedToday) {
+            const awLine = el(
+              'div',
+              'lf-cycle-award',
+              `✓ 今日已达标「${aw.groupLabel || '执业周期'}」，周期奖金 ¥${Math.round(Number(aw.bonus) || 0)} 已入自有资金 · 明天出工将开启新一轮`,
+            );
+            awLine.setAttribute('data-cycle-award-banner', '1');
+            cycleCard.append(awLine);
+          }
+
+          if (cycleViews.length > 0) {
+            const topViews = cycleViews.slice(0, 2);
+            const restViews = cycleViews.slice(2);
+            const grid = el('div', 'lf-cycle-grid');
+            if (topViews.length === 1) grid.setAttribute('data-single', '1');
+            for (const item of topViews) grid.append(buildCycleSubCard(item));
+            cycleCard.append(grid);
+            if (restViews.length > 0) {
+              const moreFold = el('details', 'lf-fold lf-cycle-more');
+              moreFold.setAttribute('data-cycle-more-fold', '1');
+              moreFold.append(el('summary', null, `其余 ${restViews.length} 个进行中周期 ▾`));
+              const moreGrid = el('div', 'lf-cycle-grid');
+              if (restViews.length === 1) moreGrid.setAttribute('data-single', '1');
+              for (const item of restViews) moreGrid.append(buildCycleSubCard(item));
+              moreFold.append(moreGrid);
+              cycleCard.append(moreFold);
+            }
+          } else if (cycleAwardedToday.length === 0) {
+            const emptyLine = el(
+              'div',
+              'lf-cycle-empty',
+              hasCycleCert
+                ? '当前暂无进行中的周期奖励 · 完成带「周期奖」标记的持证岗位即可按自然日开启计时'
+                : '考取执业证书并完成对应岗位后，可按自然日累计周期奖励 · 下方可筛选「带周期奖」查看',
+            );
+            emptyLine.setAttribute('data-cycle-empty', '1');
+            cycleCard.append(emptyLine);
+          }
+          jobsSec.append(cycleCard);
+
           renderAcademy(d);
           if (!careerAcademySlot.hidden) jobsSec.append(careerAcademySlot);
           const warnCard = el('div', 'lf-card');
@@ -8371,20 +8536,6 @@ const panels = {
             return found ? found.fullLabel : (jb.domainLabel || '其他');
           };
 
-          const jp = d.jobCycleProgress || c.jobCycleProgress;
-          if (jp && jp.jobId) {
-            wChips.append(el('span', 'lf-chip good', `当前周期：${jp.jobLabel || '当前岗位'} · ${jp.shiftsDone || 0}/${jp.requiredShifts || 3} 班（奖 ¥${jp.bonusAmount || 0}）`));
-          } else if (jp && typeof jp === 'object') {
-            const nowMs = Date.now();
-            for (const [gKey, entry] of Object.entries(jp)) {
-              if (!entry || typeof entry !== 'object' || (entry.expiresAtMs && entry.expiresAtMs <= nowMs)) continue;
-              const matchJob = (c.jobs || []).find((jb) => jb.cycleBonus && jb.cycleBonus.groupKey === gKey);
-              const req = matchJob?.cycleBonus?.shifts || 3;
-              const bonus = matchJob?.cycleBonus?.bonus || 0;
-              const gLabel = CYCLE_GROUP_CN[gKey] || (matchJob ? `${matchJob.name}周期` : '执业周期');
-              wChips.append(el('span', 'lf-chip good', `${gLabel}：${entry.shiftsDone || 0}/${req} 班${bonus ? `（奖 ¥${bonus}）` : ''}`));
-            }
-          }
           warnCard.append(wChips);
 
           const curCityKey = normCityKey(d.currentCity || (d.town && d.town.name) || '兰州');

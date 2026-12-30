@@ -192,7 +192,7 @@ test('UI-V2.2 1) 导航收敛为 6 项 + schedule 兼容 + career->farm 兼容 +
   }
 });
 
-test('UI-V2.2 2) 汇总 ? 抽屉：每页 1 按钮、65 词条全收录、Esc/遮罩/关闭与焦点恢复', async () => {
+test('UI-V2.2 2) 汇总 ? 抽屉：每页 1 按钮、66 词条全收录、Esc/遮罩/关闭与焦点恢复', async () => {
   const { world, dir } = mkWorld({ dlcCompanionEnabled: true, dlcCareerEnabled: true });
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -200,7 +200,7 @@ test('UI-V2.2 2) 汇总 ? 抽屉：每页 1 按钮、65 词条全收录、Esc/�
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    assert.equal(Object.keys(HELP_TOPICS).length, 65);
+    assert.equal(Object.keys(HELP_TOPICS).length, 66);
     const snap = await world.panelInvoke('now', 'snapshot', []);
     const root = doc.createElement('div');
     await panels.now.mount({ root, language: 'zh', invoke: async () => snap, timeout: () => 0 });
@@ -211,7 +211,7 @@ test('UI-V2.2 2) 汇总 ? 抽屉：每页 1 按钮、65 词条全收录、Esc/�
     assert.equal(modal.hidden, false);
     assert.equal(modal.attrs['data-help-drawer'], 'now_overview');
     const dirItems = findAll(modal, (n) => Boolean(n.attrs?.['data-help-dir-item']));
-    assert.equal(dirItems.length, 65, '65 个帮助词条应全部可在抽屉目录点击查阅');
+    assert.equal(dirItems.length, 66, '66 个帮助词条应全部可在抽屉目录点击查阅');
     doc.dispatchDoc('keydown', { key: 'Escape' });
     assert.equal(modal.hidden, true);
     assert.equal(doc.activeElement, triggers[0], 'Esc 关闭后焦点应恢复至 ? 按钮');
@@ -391,7 +391,7 @@ test('UI-V2.2 5) 双侧可发现性：✨新玩法、下一站岁时、空态聚
     guideBtn.click();
     assert.equal(findOne(guideBtn, (n) => n.attrs?.['data-unread'] === '1'), null, '点开后消除红点');
     const gModal = findOne(nowRoot, (n) => n.attrs?.['data-feature-guide-modal'] === '1');
-    assert.ok(gModal && findAll(gModal, (n) => n.attrs?.['data-guide-jump']).length === 7);
+    assert.ok(gModal && findAll(gModal, (n) => n.attrs?.['data-guide-jump']).length === 8);
     assert.doesNotMatch(gModal.textContent, /职业学院/);
     assert.match(gModal.textContent, /扩展 → 创意工坊 → 自创图纸/);
     assert.ok(findOne(gModal, n => n.attrs?.['data-guide-jump'] === 'extensions:library_rules'));

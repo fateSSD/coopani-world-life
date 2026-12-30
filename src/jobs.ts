@@ -672,14 +672,128 @@ export interface JobCycleBonusSpec {
   bonusAmount: number;
 }
 
+export interface JobCycleProgressEntry {
+  shiftsDone: number;
+  startedAtMs: number;
+  expiresAtMs: number;
+  startedDay?: string;
+  expiresDay?: string;
+  windowDays?: number;
+}
+
+export interface JobCycleLastAwardedEntry {
+  workDayKey: string;
+  awardDayKey: string;
+  bonus: number;
+  shiftsDone: number;
+  windowDays: number;
+  jobLabel?: string;
+}
+
+export interface JobCycleViewItem {
+  groupKey: string;
+  groupLabel: string;
+  shiftsDone: number;
+  requiredShifts: number;
+  remainingShifts: number;
+  bonusAmount: number;
+  windowDays: number;
+  startedDay: string;
+  expiresDay: string;
+  daysLeft: number;
+  isLastDay: boolean;
+  isCurrentJobGroup: boolean;
+  workedToday: boolean;
+  canStillComplete: boolean;
+}
+
+export interface JobCycleAwardedTodayItem {
+  groupKey: string;
+  groupLabel: string;
+  workDayKey: string;
+  awardDayKey: string;
+  bonus: number;
+  shiftsDone: number;
+  windowDays: number;
+}
+
+export interface JobCycleViewsBundle {
+  cycleTodayKey: string;
+  jobCycleViews: JobCycleViewItem[];
+  jobCycleAwardedToday: JobCycleAwardedTodayItem[];
+  hasCycleCert: boolean;
+}
+
+export const CYCLE_GROUP_LABELS: Readonly<Record<string, string>> = {
+  cert_caregiver: '护工周期',
+  cert_chef: '厨师周期',
+  cert_guide: '导游周期',
+  cert_tea: '茶艺咖啡周期',
+  cert_garden: '园艺花艺周期',
+  cert_electrician: '电工周期',
+  cert_driver: '驾驶周期',
+  cert_photo: '摄影周期',
+  cert_social: '社工周期',
+  cert_nurse: '护士周期',
+  cert_teacher: '教师周期',
+  cert_accountant: '会计周期',
+  cert_doctor: '医师周期',
+  cert_pilot_ppl: '私照飞行周期',
+  cert_pilot_cpl: '商照飞行周期',
+  cert_arts: '艺文执业周期',
+};
+
+const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** 严格校验 `YYYY-MM-DD` 日历合法性（排除如 2026-02-30 等溢出日期）。 */
+export function isValidDayKey(v: unknown): v is string {
+  if (typeof v !== 'string' || !DAY_KEY_RE.test(v)) return false;
+  const [y, m, d] = v.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && (dt.getUTCMonth() + 1) === m && dt.getUTCDate() === d;
+}
+
+/** 宿主机本地自然日 `YYYY-MM-DD`（与 `localDateKey` 完全同源）。 */
+export function localDayKeyOf(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** 纯日历日加减（基于 UTC 午夜，不受夏令时 23h/25h 偏移影响，正确处理跨月/跨年/闰年）。 */
+export function addCalendarDays(dayKey: string, deltaDays: number): string {
+  if (!isValidDayKey(dayKey)) return dayKey;
+  const [y, m, d] = dayKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + Math.trunc(deltaDays)));
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${dt.getUTCFullYear()}-${p(dt.getUTCMonth() + 1)}-${p(dt.getUTCDate())}`;
+}
+
+/** 有符号日历日差（`toDayKey - fromDayKey`，前者更晚时返回负数）。 */
+export function diffCalendarDaysSigned(fromDayKey: string, toDayKey: string): number {
+  if (!isValidDayKey(fromDayKey) || !isValidDayKey(toDayKey)) return 0;
+  const a = Date.parse(`${fromDayKey}T00:00:00Z`);
+  const b = Date.parse(`${toDayKey}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.round((b - a) / 86_400_000);
+}
+
+/** 截止自然日次日当地 `00:00:00.000` 的排他毫秒边界（确保截止日 23:59:59.999 仍有效）。 */
+export function localDayEndExclusiveMs(expiresDay: string): number {
+  const nextDay = addCalendarDays(expiresDay, 1);
+  const [y, m, d] = nextDay.split('-').map(Number);
+  return new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+}
+
 export interface JobEligibilityStateLike {
-  job: { certs: readonly string[]; days: number };
+  job: { certs: readonly string[]; days: number; id?: string; what?: string; lastAt?: string };
   gear?: readonly string[];
   conditions: readonly { id: string }[];
   knowledgeSystem?: { allocated?: Partial<Record<KnowledgeDomain, number>> };
   equipPendingMaintain?: readonly string[];
   certExpiredPendingRenew?: Record<string, { expiredAt: string; fee: number }>;
-  jobCycleProgress?: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
+  jobCycleProgress?: Record<string, JobCycleProgressEntry>;
+  jobCycleLastAwarded?: Record<string, JobCycleLastAwardedEntry>;
   money?: { ownCash?: number; cash?: number };
   skills?: Partial<Record<SkillDomain, number>>;
 }
@@ -790,6 +904,183 @@ export function jobCycleSpecOf(job: JobDef): JobCycleBonusSpec | null {
   return null;
 }
 
+export function jobCycleSpecByGroupKey(
+  groupKey: string,
+  extraJobs?: readonly JobDef[],
+): { spec: JobCycleBonusSpec; jobName?: string } | null {
+  if (!groupKey) return null;
+  if (extraJobs && extraJobs.length > 0) {
+    for (const job of extraJobs) {
+      const spec = jobCycleSpecOf(job);
+      if (spec && spec.groupKey === groupKey) return { spec, jobName: job.name };
+    }
+  }
+  for (const job of JOBS) {
+    const spec = jobCycleSpecOf(job);
+    if (spec && spec.groupKey === groupKey) return { spec, jobName: job.name };
+  }
+  return null;
+}
+
+/** 统一解析/无损迁移单条周期进度（老档缺自然日键时取 `max(oldExpireDay, naturalEndDay)` 绝不吞进度）。 */
+export function resolveJobCycleEntry(
+  groupKey: string,
+  entry: JobCycleProgressEntry,
+  spec?: JobCycleBonusSpec | null,
+): Required<JobCycleProgressEntry> {
+  const shiftsDone = Math.max(1, Math.round(Number(entry.shiftsDone) || 1));
+  const startedAtMs = Number.isFinite(entry.startedAtMs) ? entry.startedAtMs : Date.now();
+  const rawExpiresAtMs = Number.isFinite(entry.expiresAtMs) ? entry.expiresAtMs : startedAtMs;
+  const resolvedSpec = spec === undefined ? jobCycleSpecByGroupKey(groupKey)?.spec ?? null : spec;
+
+  if (isValidDayKey(entry.startedDay) && isValidDayKey(entry.expiresDay)) {
+    const startedDay = entry.startedDay;
+    const expiresDay = entry.expiresDay < startedDay ? startedDay : entry.expiresDay;
+    const spanDays = Math.max(1, diffCalendarDaysSigned(startedDay, expiresDay) + 1);
+    const windowDays = Number.isFinite(Number(entry.windowDays)) && Number(entry.windowDays) > 0
+      ? Math.round(Number(entry.windowDays))
+      : (resolvedSpec ? Math.max(1, resolvedSpec.windowDays) : spanDays);
+    return {
+      shiftsDone,
+      startedAtMs,
+      expiresAtMs: localDayEndExclusiveMs(expiresDay),
+      startedDay,
+      expiresDay,
+      windowDays,
+    };
+  }
+
+  const startedDay = isValidDayKey(entry.startedDay) ? entry.startedDay : localDayKeyOf(new Date(startedAtMs));
+  const oldExpireDay = localDayKeyOf(new Date(Math.max(startedAtMs, rawExpiresAtMs - 1)));
+  const naturalEndDay = resolvedSpec
+    ? addCalendarDays(startedDay, Math.max(1, resolvedSpec.windowDays) - 1)
+    : oldExpireDay;
+  const expiresDay = oldExpireDay > naturalEndDay ? oldExpireDay : naturalEndDay;
+  const windowDays = resolvedSpec
+    ? Math.max(1, resolvedSpec.windowDays)
+    : Math.max(1, diffCalendarDaysSigned(startedDay, expiresDay) + 1);
+  return {
+    shiftsDone,
+    startedAtMs,
+    expiresAtMs: localDayEndExclusiveMs(expiresDay),
+    startedDay,
+    expiresDay,
+    windowDays,
+  };
+}
+
+/** 评估自然日闭区间 `[startedDay, expiresDay]` 的有效性与剩余天数（含今天）；时钟回拨不清空且钳制 `<= windowDays`。 */
+export function evaluateCycleWindow(
+  entry: { startedDay: string; expiresDay: string; windowDays: number },
+  todayKey: string,
+): { expired: boolean; daysLeft: number } {
+  if (!isValidDayKey(entry.expiresDay) || !isValidDayKey(todayKey)) {
+    return { expired: true, daysLeft: 0 };
+  }
+  if (todayKey > entry.expiresDay) {
+    return { expired: true, daysLeft: 0 };
+  }
+  const rawDaysLeft = diffCalendarDaysSigned(todayKey, entry.expiresDay) + 1;
+  const maxWin = Math.max(1, Math.round(Number(entry.windowDays) || 1));
+  const daysLeft = isValidDayKey(entry.startedDay) && todayKey < entry.startedDay
+    ? Math.min(maxWin, Math.max(1, rawDaysLeft))
+    : Math.max(1, rawDaysLeft);
+  return { expired: false, daysLeft };
+}
+
+function resolveCycleGroupLabel(groupKey: string, jobName?: string, fallbackJobLabel?: string): string {
+  if (CYCLE_GROUP_LABELS[groupKey]) return CYCLE_GROUP_LABELS[groupKey];
+  const nm = String(jobName || fallbackJobLabel || '').trim();
+  if (nm) return nm.endsWith('周期') ? nm : `${nm}周期`;
+  return '自定义岗位周期';
+}
+
+/** 构建前端与快照统一消费的自然日周期视图（含当日达标喜报，遵守 D5 双键分离）。 */
+export function buildJobCycleViews(
+  state: {
+    job?: { id?: string; what?: string; lastAt?: string; certs?: readonly string[] };
+    jobCycleProgress?: Record<string, JobCycleProgressEntry>;
+    jobCycleLastAwarded?: Record<string, JobCycleLastAwardedEntry>;
+  },
+  now: Date,
+  extraJobs?: readonly JobDef[],
+): JobCycleViewsBundle {
+  const cycleTodayKey = localDayKeyOf(now);
+  const workedToday = state.job?.lastAt === cycleTodayKey;
+  const merged = mergeJobList(extraJobs);
+  const curJob = (state.job?.id ? findJob(state.job.id, merged) : null)
+    ?? (state.job?.what ? findJob(state.job.what, merged) : null);
+  const curGroupKey = curJob ? (jobCycleSpecOf(curJob)?.groupKey ?? '') : '';
+
+  const views: JobCycleViewItem[] = [];
+  const activeGroupKeys = new Set<string>();
+  for (const [groupKey, rawEntry] of Object.entries(state.jobCycleProgress ?? {})) {
+    if (!groupKey || !rawEntry || typeof rawEntry !== 'object' || !(Number(rawEntry.shiftsDone) > 0)) continue;
+    const hit = jobCycleSpecByGroupKey(groupKey, extraJobs);
+    const resolved = resolveJobCycleEntry(groupKey, rawEntry, hit?.spec ?? null);
+    const win = evaluateCycleWindow(resolved, cycleTodayKey);
+    if (win.expired) continue;
+
+    const requiredShifts = hit?.spec?.cycleShifts ?? Math.max(3, resolved.shiftsDone + 1);
+    const bonusAmount = hit?.spec?.bonusAmount ?? 0;
+    const remainingShifts = Math.max(0, requiredShifts - resolved.shiftsDone);
+    const workableDaysLeft = workedToday ? Math.max(0, win.daysLeft - 1) : win.daysLeft;
+    const canStillComplete = workableDaysLeft >= remainingShifts;
+    activeGroupKeys.add(groupKey);
+    views.push({
+      groupKey,
+      groupLabel: resolveCycleGroupLabel(groupKey, hit?.jobName),
+      shiftsDone: resolved.shiftsDone,
+      requiredShifts,
+      remainingShifts,
+      bonusAmount,
+      windowDays: resolved.windowDays,
+      startedDay: resolved.startedDay,
+      expiresDay: resolved.expiresDay,
+      daysLeft: win.daysLeft,
+      isLastDay: win.daysLeft === 1,
+      isCurrentJobGroup: Boolean(curGroupKey && curGroupKey === groupKey),
+      workedToday,
+      canStillComplete,
+    });
+  }
+
+  views.sort((a, b) => {
+    if (a.isCurrentJobGroup !== b.isCurrentJobGroup) return a.isCurrentJobGroup ? -1 : 1;
+    if (a.daysLeft !== b.daysLeft) return a.daysLeft - b.daysLeft;
+    const ratioA = a.requiredShifts > 0 ? a.shiftsDone / a.requiredShifts : 0;
+    const ratioB = b.requiredShifts > 0 ? b.shiftsDone / b.requiredShifts : 0;
+    if (ratioB !== ratioA) return ratioB - ratioA;
+    if (b.bonusAmount !== a.bonusAmount) return b.bonusAmount - a.bonusAmount;
+    const cmp = a.groupLabel.localeCompare(b.groupLabel, 'zh-CN');
+    if (cmp !== 0) return cmp;
+    return a.groupKey < b.groupKey ? -1 : a.groupKey > b.groupKey ? 1 : 0;
+  });
+
+  const jobCycleAwardedToday: JobCycleAwardedTodayItem[] = [];
+  for (const [groupKey, item] of Object.entries(state.jobCycleLastAwarded ?? {})) {
+    if (!groupKey || !item || typeof item !== 'object') continue;
+    if (item.awardDayKey !== cycleTodayKey) continue;
+    if (activeGroupKeys.has(groupKey)) continue;
+    const hit = jobCycleSpecByGroupKey(groupKey, extraJobs);
+    jobCycleAwardedToday.push({
+      groupKey,
+      groupLabel: resolveCycleGroupLabel(groupKey, hit?.jobName, item.jobLabel),
+      workDayKey: item.workDayKey,
+      awardDayKey: item.awardDayKey,
+      bonus: item.bonus,
+      shiftsDone: item.shiftsDone,
+      windowDays: item.windowDays,
+    });
+  }
+  jobCycleAwardedToday.sort((a, b) => b.bonus - a.bonus || a.groupLabel.localeCompare(b.groupLabel, 'zh-CN'));
+
+  const certSet = new Set(state.job?.certs ?? []);
+  const hasCycleCert = merged.some((j) => Boolean(j.cert && certSet.has(j.cert) && jobCycleSpecOf(j)));
+
+  return { cycleTodayKey, jobCycleViews: views, jobCycleAwardedToday, hasCycleCert };
+}
+
 export function evaluateJobEligibility(
   state: JobEligibilityStateLike,
   journey: JobEligibilityJourneyLike | undefined,
@@ -867,9 +1158,19 @@ export function evaluateJobEligibility(
   const spec = jobCycleSpecOf(job);
   let cycleSummary = '';
   if (spec) {
+    const todayKey = localDayKeyOf(new Date(nowMs));
     const prog = state.jobCycleProgress?.[spec.groupKey];
-    const done = prog && prog.expiresAtMs > nowMs ? prog.shiftsDone : 0;
-    cycleSummary = `${spec.cycleShifts}班/${spec.windowDays}天奖 ${spec.bonusAmount} 元（当前 ${done}/${spec.cycleShifts}）`;
+    if (prog && prog.shiftsDone > 0) {
+      const resolved = resolveJobCycleEntry(spec.groupKey, prog, spec);
+      const win = evaluateCycleWindow(resolved, todayKey);
+      if (!win.expired) {
+        cycleSummary = `${spec.cycleShifts}班/${spec.windowDays}天奖 ${spec.bonusAmount} 元（当前 ${resolved.shiftsDone}/${spec.cycleShifts}，还剩 ${win.daysLeft} 天含今天，截至 ${resolved.expiresDay}）`;
+      } else {
+        cycleSummary = `${spec.cycleShifts}班/${spec.windowDays}天奖 ${spec.bonusAmount} 元（当前 0/${spec.cycleShifts}）`;
+      }
+    } else {
+      cycleSummary = `${spec.cycleShifts}班/${spec.windowDays}天奖 ${spec.bonusAmount} 元（当前 0/${spec.cycleShifts}）`;
+    }
   }
 
   return {

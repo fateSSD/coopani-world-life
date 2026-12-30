@@ -30505,7 +30505,7 @@ export class LifeWorld implements World {
     if (this.state.lastFeatureGuideVer === VERSION || this.lastFeatureGuidePushedVer === VERSION) return;
     const host = this.host;
     if (!host || typeof host.pushDeferred !== 'function') return;
-    const guideText = '【模拟鱼生上新速览】合租仍限原双方，拍赠礼照不会送出实物。换装间可留影。工坊可存自创图纸与私房膳谱，用 life_cook(recipe="自创图纸") 查备料。另有节庆备料、五城迁居（life_move）、邻里聚会（life_social）、艺术日租（life_work）与考证奖学金（life_growth）。';
+    const guideText = '【模拟鱼生上新速览】合租仍限原双方，拍赠礼照不会送出实物。换装间可留影。工坊存自创图纸与私房膳谱，用 life_cook(recipe="自创图纸") 查备料。周期奖按自然日计（life_work 查余天）。另有五城迁居（life_move）、邻里聚会（life_social）与奖学金。';
     const generation = this.stateGeneration;
     this.lastFeatureGuidePushedVer = VERSION;
     try {
@@ -32773,15 +32773,24 @@ export class LifeWorld implements World {
     if (panelNorm === 'career') {
       // 只核对出工、结算和学院进度，不读账本、图鉴、市场，也不推进时间。
       const workKey = () => {
-        const { job, activity, dlcCareer, pendingCashLedger } = this.state;
+        const { job, activity, dlcCareer, pendingCashLedger, jobCycleProgress, jobCycleLastAwarded } = this.state;
         const shift = dlcCareer?.activeShift;
         const last = dlcCareer?.history.at(-1);
         const current = this.projectCareerActivity(now);
+        const cycleProgSig = Object.entries(jobCycleProgress ?? {})
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([k, v]) => `${k}:${v.shiftsDone}:${v.expiresDay ?? v.expiresAtMs}`)
+          .join(',');
+        const cycleAwardSig = Object.entries(jobCycleLastAwarded ?? {})
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([k, v]) => `${k}:${v.workDayKey}:${v.awardDayKey}:${v.bonus}`)
+          .join(',');
         return JSON.stringify([localDateKey(now), job.id, job.what, job.daily, job.days, job.lastAt,
           this.town.id, this.town.source, this.currentTownBuffs(), this.state.street, this.currentStreetMods()?.work,
           this.stateGeneration,this.townRevision,this.townPayCache?.at,this.pendingPreview(),this.residenceNotice,
           activity?.id, activity?.until, this.cfg.dlcCareerAcademyEnabled, current?.id, current?.until,
-          shift?.shiftInstanceId, shift?.phase, last?.id, last?.netPay, pendingCashLedger?.length ?? 0]);
+          shift?.shiftInstanceId, shift?.phase, last?.id, last?.netPay, pendingCashLedger?.length ?? 0,
+          cycleProgSig, cycleAwardSig]);
       };
       // 只接受当前面板实际进入视口的行。数字由本地快照提供，客户端不能报价格。
       if (method === 'visiblePay') {
@@ -34357,6 +34366,7 @@ export class LifeWorld implements World {
       modeId: j.modeId,
     }, {
       extraFurniture: workshop.furniture,
+      extraJobs: workshop.jobs,
       strictHome: strictHomePanel,
       hotelTier: j.hotelTier,
       /* 与 advance() 同口径的街道倍率（内部按 atHomeTown 过滤）。 */
@@ -34589,6 +34599,11 @@ export class LifeWorld implements World {
         },
         workshopCities: mergedCities,
         jobCycleProgress: s.jobCycleProgress,
+        jobCycleLastAwarded: s.jobCycleLastAwarded,
+        cycleTodayKey: s.cycleTodayKey,
+        jobCycleViews: s.jobCycleViews,
+        jobCycleAwardedToday: s.jobCycleAwardedToday,
+        hasCycleCert: s.hasCycleCert,
         activeItemBuffs: s.activeItemBuffs,
         activeMealBuff: s.activeMealBuff,
         effectivePassives: s.effectivePassives,

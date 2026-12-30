@@ -234,9 +234,12 @@ import {
   type CabinetSlotGain, type HomeDecorItemDef, type HomeDecorState, type HonorCabinetEntry, type TravelDisplayEntry,
 } from './home-decor.ts';
 import {
+  addCalendarDays, buildJobCycleViews, evaluateCycleWindow, isValidDayKey, jobCycleSpecByGroupKey, localDayEndExclusiveMs, resolveJobCycleEntry,
   evaluateJobEligibility, formatJobEligibilityList, jobCycleSpecOf, partitionAndSortJobs,
   formatShiftPay, quoteJobPay, splitShiftPay, workIncome, type ShiftPay,
-  type JobCycleBonusSpec, type JobEligibilityItem, type JobEligibilityPartition,
+  type JobCycleAwardedTodayItem, type JobCycleBonusSpec, type JobCycleLastAwardedEntry,
+  type JobCycleProgressEntry, type JobCycleViewItem, type JobCycleViewsBundle,
+  type JobEligibilityItem, type JobEligibilityPartition,
 } from './jobs.ts';
 import type { CityArchetype, JourneyTransportMode, SeasonTag, WeatherCode } from './bridge.ts';
 import {
@@ -337,6 +340,7 @@ export {
   MEAL_FAMILY_TIER3_EFFECTS, MEAL_GLOBAL_CAPS, MEAL_PRESETS, MEAL_SLOPE_TABLE, MEAL_TIER_LABEL, MEAL_TIER_QUALITY_MATRIX,
   mealSlopeValue, mealTierFromRecipeTier, normActiveMealBuff, normalizeMealQuality, normalizeMealTier,
   projectActiveMealBuff, reallocateActiveMealBuff, resolveMealPresetForRecipe, validateMealAllocation,
+  addCalendarDays, buildJobCycleViews, evaluateCycleWindow, isValidDayKey, jobCycleSpecByGroupKey, localDayEndExclusiveMs, resolveJobCycleEntry,
   evaluateJobEligibility, partitionAndSortJobs, formatJobEligibilityList, jobCycleSpecOf,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem, isNeighborWork,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
@@ -777,6 +781,8 @@ export interface ActiveTask {
   workPay?: number;
   workTier?: 'odd' | 'skilled' | 'certified' | 'professional';
   workPrevLastAt?: string;
+  /** 开工时的宿主机本地自然日（YYYY-MM-DD），跨午夜班次完班结算周期奖以此日归属。 */
+  workStartedDay?: string;
   workMaterialPaid?: number;
   workStreetMods?: StreetMods;
   /** 艺术三系未买断器材时的共享场地日租过渡信息（零前置押金，完工抵扣，不计自有器材保养）。 */
@@ -1352,7 +1358,10 @@ export interface LifeState {
   /** 五分区家园与 45 件家具家电装饰（v2.1）。 */
   homeDecor?: HomeDecorState;
   /** 差异化工作周期结算奖金进度（v2.1）。 */
-  jobCycleProgress?: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
+  /** 差异化工作周期进度（按自然日闭区间计，兼容旧时间戳字段）。 */
+  jobCycleProgress?: Record<string, JobCycleProgressEntry>;
+  /** 最近一次达标发奖的周期记录（按 groupKey 索引，workDayKey 防同开工日重发，awardDayKey 控制当日喜报）。 */
+  jobCycleLastAwarded?: Record<string, JobCycleLastAwardedEntry>;
   /** 工坊/出工制品触发的临时生活 Buff（四槽位不叠加，最多同时生效 2 个工坊槽 + 1 个独立 main_meal 槽）。 */
   activeItemBuffs?: ActiveItemBuff[];
   /** 单 23：膳食点数调和当前正餐（唯一生效源；新吃正餐写入，随身不受居家隔离清零）。 */
@@ -2607,6 +2616,7 @@ export function freshState(now: Date = new Date()): LifeState {
     rhythmPrefs: { mode: 'off' },
     homeDecor: freshHomeDecor(),
     jobCycleProgress: {},
+    jobCycleLastAwarded: {},
     activeItemBuffs: [],
     activeMealBuff: null,
     modData: {},
@@ -3203,17 +3213,50 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
   const busyLease = (s as Partial<LifeState>).busyLease === undefined
     ? null
     : normBusyLease((s as Partial<LifeState>).busyLease, now.getTime());
-  const jobCycleProgress: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }> = {};
+  const jobCycleProgress: Record<string, JobCycleProgressEntry> = {};
   if (s.jobCycleProgress && typeof s.jobCycleProgress === 'object' && !Array.isArray(s.jobCycleProgress)) {
     for (const [k, v] of Object.entries(s.jobCycleProgress as Record<string, unknown>)) {
-      const o = v as { shiftsDone?: unknown; startedAtMs?: unknown; expiresAtMs?: unknown } | null;
+      const o = v as Partial<JobCycleProgressEntry> | null;
       if (k && o && typeof o === 'object') {
         const shiftsDone = Math.max(0, Math.round(Number(o.shiftsDone) || 0));
         const startedAtMs = Number(o.startedAtMs);
         const expiresAtMs = Number(o.expiresAtMs);
         if (shiftsDone > 0 && Number.isFinite(startedAtMs) && Number.isFinite(expiresAtMs)) {
-          jobCycleProgress[k] = { shiftsDone, startedAtMs, expiresAtMs };
+          const spec = jobCycleSpecByGroupKey(k)?.spec ?? null;
+          jobCycleProgress[k] = resolveJobCycleEntry(k, {
+            shiftsDone,
+            startedAtMs,
+            expiresAtMs,
+            ...(isValidDayKey(o.startedDay) ? { startedDay: o.startedDay } : {}),
+            ...(isValidDayKey(o.expiresDay) ? { expiresDay: o.expiresDay } : {}),
+            ...(Number.isFinite(Number(o.windowDays)) && Number(o.windowDays) > 0
+              ? { windowDays: Math.round(Number(o.windowDays)) }
+              : {}),
+          }, spec);
         }
+      }
+    }
+  }
+  const jobCycleLastAwarded: Record<string, JobCycleLastAwardedEntry> = {};
+  if (s.jobCycleLastAwarded && typeof s.jobCycleLastAwarded === 'object' && !Array.isArray(s.jobCycleLastAwarded)) {
+    for (const [k, v] of Object.entries(s.jobCycleLastAwarded as Record<string, unknown>)) {
+      const o = v as Partial<JobCycleLastAwardedEntry> | null;
+      if (!k || !o || typeof o !== 'object') continue;
+      const workDayKey = o.workDayKey;
+      const awardDayKey = o.awardDayKey;
+      const bonus = Math.round(Number(o.bonus) || 0);
+      const shiftsDone = Math.round(Number(o.shiftsDone) || 0);
+      const windowDays = Math.round(Number(o.windowDays) || 0);
+      if (isValidDayKey(workDayKey) && isValidDayKey(awardDayKey) && bonus > 0 && shiftsDone > 0 && windowDays > 0) {
+        const jobLabel = typeof o.jobLabel === 'string' && o.jobLabel.trim() ? o.jobLabel.trim().slice(0, 60) : undefined;
+        jobCycleLastAwarded[k] = {
+          workDayKey,
+          awardDayKey,
+          bonus,
+          shiftsDone,
+          windowDays,
+          ...(jobLabel ? { jobLabel } : {}),
+        };
       }
     }
   }
@@ -3560,6 +3603,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     sharedLease,
     homeDecor,
     jobCycleProgress,
+    jobCycleLastAwarded,
     activeItemBuffs: normActiveItemBuffs(s.activeItemBuffs, buffAt),
     activeMealBuff: normActiveMealBuff((s as Partial<LifeState>).activeMealBuff, buffAt),
     modData: (s.modData && typeof s.modData === 'object' && !Array.isArray(s.modData)) ? { ...(s.modData as Record<string, unknown>) } : {},
@@ -4241,6 +4285,7 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
     ...(o.kind === 'work' && o.workPay == null ? {} : { workPay: Number.isFinite(Number(o.workPay)) ? Number(o.workPay) : 0 }),
     workTier: o.workTier,
     ...(typeof o.workPrevLastAt === 'string' ? { workPrevLastAt: o.workPrevLastAt } : {}),
+    ...(isValidDayKey(o.workStartedDay) ? { workStartedDay: o.workStartedDay } : {}),
     ...(Number.isFinite(Number(o.workMaterialPaid)) && Number(o.workMaterialPaid) > 0
       ? { workMaterialPaid: Math.round(Number(o.workMaterialPaid)) }
       : {}),
@@ -6225,30 +6270,76 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             const spec = jobCycleSpecOf(def);
             if (spec) {
               state.jobCycleProgress = state.jobCycleProgress ?? {};
+              state.jobCycleLastAwarded = state.jobCycleLastAwarded ?? {};
               const endMs = endAt.getTime();
-              const prevCycle = state.jobCycleProgress[spec.groupKey];
-              const activeCycle = !prevCycle || prevCycle.expiresAtMs <= endMs
-                ? { shiftsDone: 1, startedAtMs: endMs, expiresAtMs: endMs + spec.windowDays * 86_400_000 }
-                : { ...prevCycle, shiftsDone: prevCycle.shiftsDone + 1 };
-              if (activeCycle.shiftsDone >= spec.cycleShifts) {
-                creditWallet(state, spec.bonusAmount, 'own', { countAsEarned: true });
-                cycleBonuses.push({
-                  groupKey: spec.groupKey,
-                  bonus: spec.bonusAmount,
-                  shiftsDone: activeCycle.shiftsDone,
-                  windowDays: spec.windowDays,
-                });
-                state.noticeBoard = pushNotice(state.noticeBoard ?? [], {
-                  category: 'system',
-                  title: `周期出工达标奖 +${spec.bonusAmount} 元`,
-                  body: `${spec.windowDays} 天内完成 ${activeCycle.shiftsDone} 班对应职业（${actTask.label}），周期绩效奖金 ${spec.bonusAmount} 元已入自有资金。`,
-                  createdAtMs: endMs,
-                  dedupeKey: `cycle-${spec.groupKey}-${Math.floor(endMs / 86_400_000)}`,
-                }, endMs);
-                remember(state, `${spec.windowDays} 天内干满 ${activeCycle.shiftsDone} 班${actTask.label}同类活，领到了 ${spec.bonusAmount} 元周期奖金。`, endAt);
-                delete state.jobCycleProgress[spec.groupKey];
-              } else {
-                state.jobCycleProgress[spec.groupKey] = activeCycle;
+              const awardDayKey = localDateKey(endAt);
+              const workDayKey = isValidDayKey(actTask.workStartedDay)
+                ? actTask.workStartedDay
+                : localDateKey(new Date(aFrom));
+              const lastAward = state.jobCycleLastAwarded[spec.groupKey];
+              if (!(lastAward && lastAward.workDayKey === workDayKey)) {
+                const rawPrev = state.jobCycleProgress[spec.groupKey];
+                let activeCycle: Required<JobCycleProgressEntry>;
+                if (rawPrev) {
+                  const prevResolved = resolveJobCycleEntry(spec.groupKey, rawPrev, spec);
+                  const win = evaluateCycleWindow(prevResolved, workDayKey);
+                  if (win.expired) {
+                    const startedDay = workDayKey;
+                    const expiresDay = addCalendarDays(startedDay, Math.max(1, spec.windowDays) - 1);
+                    activeCycle = {
+                      shiftsDone: 1,
+                      startedAtMs: endMs,
+                      expiresAtMs: localDayEndExclusiveMs(expiresDay),
+                      startedDay,
+                      expiresDay,
+                      windowDays: spec.windowDays,
+                    };
+                  } else {
+                    activeCycle = {
+                      ...prevResolved,
+                      shiftsDone: prevResolved.shiftsDone + 1,
+                    };
+                  }
+                } else {
+                  const startedDay = workDayKey;
+                  const expiresDay = addCalendarDays(startedDay, Math.max(1, spec.windowDays) - 1);
+                  activeCycle = {
+                    shiftsDone: 1,
+                    startedAtMs: endMs,
+                    expiresAtMs: localDayEndExclusiveMs(expiresDay),
+                    startedDay,
+                    expiresDay,
+                    windowDays: spec.windowDays,
+                  };
+                }
+                if (activeCycle.shiftsDone >= spec.cycleShifts) {
+                  creditWallet(state, spec.bonusAmount, 'own', { countAsEarned: true });
+                  cycleBonuses.push({
+                    groupKey: spec.groupKey,
+                    bonus: spec.bonusAmount,
+                    shiftsDone: activeCycle.shiftsDone,
+                    windowDays: spec.windowDays,
+                  });
+                  state.noticeBoard = pushNotice(state.noticeBoard ?? [], {
+                    category: 'system',
+                    title: `周期出工达标奖 +${spec.bonusAmount} 元`,
+                    body: `${spec.windowDays} 天内完成 ${activeCycle.shiftsDone} 班对应职业（${actTask.label}），周期绩效奖金 ${spec.bonusAmount} 元已入自有资金。`,
+                    createdAtMs: endMs,
+                    dedupeKey: `cycle-${spec.groupKey}-${workDayKey}`,
+                  }, endMs);
+                  remember(state, `${spec.windowDays} 天内干满 ${activeCycle.shiftsDone} 班${actTask.label}同类活，领到了 ${spec.bonusAmount} 元周期奖金。`, endAt);
+                  state.jobCycleLastAwarded[spec.groupKey] = {
+                    workDayKey,
+                    awardDayKey,
+                    bonus: spec.bonusAmount,
+                    shiftsDone: activeCycle.shiftsDone,
+                    windowDays: spec.windowDays,
+                    ...(actTask.label ? { jobLabel: actTask.label } : {}),
+                  };
+                  delete state.jobCycleProgress[spec.groupKey];
+                } else {
+                  state.jobCycleProgress[spec.groupKey] = activeCycle;
+                }
               }
             }
           }
@@ -7427,8 +7518,10 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
 
   /* 旅途期间对已过期的工作周期奖金做温柔清零（零扣分惩罚）。 */
   if (inTripNow && state.jobCycleProgress) {
+    const tripTodayKey = localDateKey(now);
     for (const [gKey, entry] of Object.entries(state.jobCycleProgress)) {
-      if (entry.expiresAtMs <= to) delete state.jobCycleProgress[gKey];
+      const resolved = resolveJobCycleEntry(gKey, entry, jobCycleSpecByGroupKey(gKey, ext?.extraJobs)?.spec ?? null);
+      if (evaluateCycleWindow(resolved, tripTodayKey).expired) delete state.jobCycleProgress[gKey];
     }
   }
 
@@ -9130,6 +9223,7 @@ export function applyWork(
     workPay: pay,
     workTier: tier,
     workPrevLastAt: prevLastAt,
+    workStartedDay: day,
     ...(mat > 0 ? { workMaterialPaid: mat } : {}),
     ...(sharedRental ? { workSharedRental: sharedRental } : {}),
     ...(ownedGearBonus > 0 ? { workOwnedGearBonus: ownedGearBonus } : {}),
@@ -12129,8 +12223,18 @@ export interface Snapshot {
   travelDisplaySlots?: TravelDisplayEntry[];
   travelDisplaySlotInfo?: { unlocked: number; used: number; max: number; collected: number };
   lastGiftPhotoTripKey?: string;
-  /** 差异化工作周期进度。 */
-  jobCycleProgress: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
+  /** 差异化工作周期进度（自然日闭区间 + 兼容毫秒边界）。 */
+  jobCycleProgress: Record<string, JobCycleProgressEntry>;
+  /** 最近达标发奖记录（双键分离防重与当日喜报）。 */
+  jobCycleLastAwarded: Record<string, JobCycleLastAwardedEntry>;
+  /** 后端统一的宿主机本地自然日键（YYYY-MM-DD）。 */
+  cycleTodayKey: string;
+  /** 派生周期奖励计时视图（已按紧急度排序并滤除过期项）。 */
+  jobCycleViews: JobCycleViewItem[];
+  /** 当日刚达标且暂无新开周期的喜报条目。 */
+  jobCycleAwardedToday: JobCycleAwardedTodayItem[];
+  /** 是否已持有至少一张带周期奖的执业证书。 */
+  hasCycleCert: boolean;
   /** 当前生效的工坊制品 Buff。 */
   activeItemBuffs: Array<ActiveItemBuff & { remainingHours: number }>;
   /** 单 23：当前生效的膳食点数调和正餐（只读展示配点与余时）。 */
@@ -12303,6 +12407,7 @@ export function snapshot(
     sceneOpts?: CitySceneOptions;
     modeId?: string;
     extraFurniture?: readonly HomeDecorItemDef[];
+    extraJobs?: readonly JobDef[];
     strictHome?: boolean;
     /** 与 advance() 同源的只读睡眠视图；用于 P1_travel 净速仲裁，绝不用 phase 近似。 */
     journeySleep?: JourneySleepViewLike;
@@ -12544,6 +12649,8 @@ export function snapshot(
     travelDisplaySlotInfo: travelDisplaySlotInfo(state),
     lastGiftPhotoTripKey: state.lastGiftPhotoTripKey ?? '',
     jobCycleProgress: state.jobCycleProgress ?? {},
+    jobCycleLastAwarded: state.jobCycleLastAwarded ?? {},
+    ...buildJobCycleViews(state, now, opts?.extraJobs),
     activeItemBuffs: computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture, { atHome: strictHomeForPassives, activeMealBuff: state.activeMealBuff }).activeBuffs.map((b) => ({
       ...b,
       remainingHours: Math.max(0.1, Math.round(((b.expiresAtMs - now.getTime()) / 3_600_000) * 10) / 10),
