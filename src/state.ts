@@ -9753,6 +9753,30 @@ export function applyRenewCert(
     return { ok: false, reason: `你当前未持有「${c.name}」，请先考取该证书。`, paid: 0, cash: state.money.cash };
   }
   const pending = state.certExpiredPendingRenew?.[c.name];
+  const verifiedIso = state.certVerifiedAt?.[c.name];
+  const verifiedMs = verifiedIso ? Date.parse(verifiedIso) : NaN;
+  const elapsedDays = Number.isFinite(verifiedMs) ? (now.getTime() - verifiedMs) / 86_400_000 : 0;
+  if (!pending && elapsedDays < CERT_WARN_DAYS) {
+    const daysLeft = Math.max(1, Math.ceil(CERT_AUDIT_DAYS - Math.max(0, elapsedDays)));
+    return {
+      ok: false,
+      reason: `「${c.name}」距离下次月度复审还有约 ${daysLeft} 天（满 ${CERT_WARN_DAYS} 天临期或待续期时才可办理），暂无需提前续期，未扣费。`,
+      paid: 0,
+      cash: state.money.cash,
+    };
+  }
+  const domKnow = Math.max(0, Math.round(Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0)));
+  const curKnow = certPrepScore(state.knowledge, domKnow);
+  if (curKnow < c.need) {
+    const domLabel = KNOWLEDGE_DOMAIN_LABEL[c.domain];
+    const gap = Math.round((c.need - curKnow) * 10) / 10;
+    return {
+      ok: false,
+      reason: `续期「${c.name}」需要备考分达到 ${c.need}（当前${domLabel}学识 ${domKnow}×2 + 见识 ${Math.round(state.knowledge)} = ${curKnow}，还差 ${gap} 分）。请先读书或分配学识点数达标后再续期，本次未扣费、未延长有效期。`,
+      paid: 0,
+      cash: state.money.cash,
+    };
+  }
   const fee = pending?.fee ?? Math.min(60, Math.round(c.price * 0.1));
   if (fee > 0) {
     const deb = debitWallet(state, { amount: fee, scope: 'own_only' });

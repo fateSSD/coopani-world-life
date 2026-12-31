@@ -130,7 +130,18 @@ test('TC-P1-06~07：在途 30 天持证绝不吊销（转入待续期）+ 在途
   assert.equal(elig.eligible, false);
   assert.ok(elig.blockReasons.some((b) => b.includes('续期')));
 
-  // 若自有资金不足而只有大量零花钱，线上续期也应拒绝
+  // 若备考分未达标（2 < 10），即使自有资金充足也必须拒绝续期、不扣费且保留待续期锁
+  s.money.ownCash = 200;
+  s.money.allowanceCash = 5000;
+  s.money.cash = 5200;
+  const lowKnowRenew = applyRenewCert(s, '健康证', t31);
+  assert.equal(lowKnowRenew.ok, false);
+  assert.match(lowKnowRenew.reason, /备考分达到 10/);
+  assert.equal(s.money.ownCash, 200);
+  assert.ok(Boolean(s.certExpiredPendingRenew?.['健康证']), '备考分不足拒续时不得清待续期锁');
+
+  // 补足备考分后，若自有资金不足而只有大量零花钱，线上续期也应拒绝
+  s.knowledge = 12;
   s.money.ownCash = 1;
   s.money.allowanceCash = 5000;
   s.money.cash = 5001;
@@ -144,6 +155,12 @@ test('TC-P1-06~07：在途 30 天持证绝不吊销（转入待续期）+ 在途
   assert.equal(okRenew.ok, true);
   assert.equal(s.certExpiredPendingRenew?.['健康证'], undefined);
   assert.equal(okRenew.paid, 8);
+
+  // 刚续完未进入临期窗口（0 天 < 25 天），再次手动续期必须拒绝且不扣费
+  const earlyRenew = applyRenewCert(s, '健康证', t31);
+  assert.equal(earlyRenew.ok, false);
+  assert.match(earlyRenew.reason, /暂无需提前续期/);
+  assert.equal(s.money.ownCash, 192);
 });
 
 test('TC-P1-08~09：摊位满 72 小时自动统购（max(1, 单价-1) × 余量进 ownCash + 幂等防重 + 历史存档兜底）', () => {

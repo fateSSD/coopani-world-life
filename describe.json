@@ -219,7 +219,7 @@
           },
           "recipe": {
             "type": "string",
-            "description": "配方id/名或新辅修菜系。"
+            "description": "顶层配方id/名或辅修菜系"
           },
           "mode": {
             "type": "string",
@@ -250,7 +250,7 @@
           },
           "custom": {
             "type": "object",
-            "description": "save_custom 自创菜谱或工坊配方参数对象。",
+            "description": "仅 save_custom自创配方，勿用于工坊下厨。",
             "additionalProperties": true
           }
         }
@@ -673,7 +673,7 @@
           },
           "action": {
             "type": "string",
-            "description": "list查询；考证:exam/renew；培训:learn/maintain/allocate_knowledge；次卡:enroll报名"
+            "description": "list查；考证:exam/renew；培训:learn/maintain/allocate_knowledge；次卡:enroll报"
           },
           "cert": {
             "type": "string",
@@ -699,7 +699,7 @@
               "audit",
               "lab"
             ],
-            "description": "旧次卡搭配domain。"
+            "description": "旧次卡配domain勿加点。"
           },
           "course_id": {
             "type": "string",

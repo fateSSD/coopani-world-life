@@ -2730,6 +2730,8 @@ export class LifeWorld implements World {
     ++this.townRevision;
     this.residenceDay = '';
     this.residenceNotice = '';
+    this.townPayFailKind = '';
+    this.townRetryAfterMs = 0;
     this.displayResidence = undefined;
     this.townRefreshInFlight = null;
     this.marketRefreshInFlight = null;
@@ -3033,9 +3035,13 @@ export class LifeWorld implements World {
   }
 
   /** undefined 表示读取失败或契约不完整，只有本人响应明确的 null 才表示未登记。 */
-  private async readResidence(auth: HubAuthRecord | null, timeoutMs:number): Promise<Residence | null | undefined> {
+  private async readResidence(
+    auth: HubAuthRecord | null,
+    timeoutMs: number,
+    retryOpts?: { retries?: number; retryDelayMs?: number; totalTimeoutMs?: number; retryNetworkOnly?: boolean },
+  ): Promise<Residence | null | undefined> {
     if (!auth?.token || !auth.petId || auth.hubUrl !== this.activeHubUrl() || this.hubAuthError) return;
-    const result = await hubGetMe(auth.hubUrl,auth.token,timeoutMs);
+    const result = await hubGetMe(auth.hubUrl, auth.token, timeoutMs, retryOpts);
     if (!result.ok || result.petId !== auth.petId || auth !== this.hubAuth) return;
     const r = result.residency;
     if (r === null) return null;
@@ -3158,6 +3164,8 @@ export class LifeWorld implements World {
 
   private townPayCache?: {instance?:string; at:number; valid:()=>boolean; pending?:boolean};
   private townPayRead?: {valid:()=>boolean; result:Promise<() => boolean>};
+  private townPayFailKind: '' | 'network' | 'auth' | 'no_residence' | 'other' = '';
+  private townRetryAfterMs = 0;
 
   private rememberTownPay(row: HubTownSummary | undefined, meta: HubTownMeta, current: () => boolean) {
     const instance = row?.townInstanceId;
@@ -3216,12 +3224,21 @@ export class LifeWorld implements World {
     if (this.townPayRead?.valid()) return this.townPayRead.result;
     const generation = this.stateGeneration;
     let current = this.townReadGuard(generation), street = this.state.street;
-    const url = this.activeHubUrl(), auth = this.hubAuth;
-    const deadline = Date.now() + 6000;
+    const url = this.activeHubUrl();
+    let auth = this.hubAuth;
+    const hasFreshCache = Boolean(this.hubTownMeta && this.townPayCache?.valid());
+    const deadline = Date.now() + (hasFreshCache ? 6000 : 9000);
     let expired = false;
     const valid = () => !expired && Date.now() <= deadline && current() && !this.movingTown && !this.joiningTown
       && this.state.street === street && !this.stateCleared;
     const remaining = () => Math.max(1,deadline - Date.now());
+    const readRetry = () => {
+      const rem = remaining();
+      return {
+        timeoutMs: Math.min(rem, 4500),
+        retryOpts: { retries: 1, retryDelayMs: 250, totalTimeoutMs: rem, retryNetworkOnly: true },
+      };
+    };
     const check = async () => {
       if (this.townRefreshInFlight) {
         await this.townRefreshInFlight.catch(() => false);
@@ -3232,11 +3249,30 @@ export class LifeWorld implements World {
           current = this.townReadGuard(generation);
         }
       }
+      if (!auth && !this.hubAuthError) {
+        const ensured = await this.ensureHubReady(generation);
+        if (!expired && Date.now() <= deadline && generation === this.stateGeneration
+          && url === this.activeHubUrl() && ensured && ensured === this.hubAuth
+          && !this.movingTown && !this.joiningTown && !this.stateCleared) {
+          auth = ensured;
+          street = this.state.street;
+          current = this.townReadGuard(generation);
+        }
+      }
+      if (!auth) {
+        this.townPayFailKind = this.hubAuthError ? 'auth' : 'network';
+        return reject;
+      }
       if (!valid()) return reject;
       const cached = this.hubTownMeta, proof = this.townPayCache;
-      const [resident,list] = await Promise.all([this.readResidence(auth,remaining()),hubListTowns(url,remaining())]);
+      const r1 = readRetry();
+      const [resident,list] = await Promise.all([
+        this.readResidence(auth, r1.timeoutMs, r1.retryOpts),
+        hubListTowns(url, r1.timeoutMs, r1.retryOpts),
+      ]);
       if (!valid() || this.hubTownMeta !== cached || this.townRefreshInFlight) return reject;
       if (!resident) {
+        this.townPayFailKind = resident === null ? 'no_residence' : (this.hubAuthError ? 'auth' : 'network');
         if (resident === null || this.pendingPreview()) this.recordResidenceIssue(auth,resident);
         return reject;
       }
@@ -3245,6 +3281,7 @@ export class LifeWorld implements World {
       const guard = (meta: HubTownMeta) => () => valid() && this.hubTownMeta === meta && this.town.id === id
         && this.state.hubTownId === id && this.residentStreet(resident,meta) === this.state.street;
       if (!first || first.name !== resident.townName) {
+        this.townPayFailKind = !list.ok ? 'network' : 'other';
         if (list.ok) {
           if (proof) proof.pending = true;
           this.recordResidenceIssue(auth);
@@ -3254,12 +3291,13 @@ export class LifeWorld implements World {
         return reject;
       }
       if (cached && id === cached.id && proof?.instance && proof.valid()) {
-        if (!first.townInstanceId) { proof.pending = true; return reject; }
+        if (!first.townInstanceId) { proof.pending = true; this.townPayFailKind = 'other'; return reject; }
         if (first.townInstanceId === proof.instance) {
-          if (first.metaVersion < cached.metaVersion) { proof.pending = true; return reject; }
+          if (first.metaVersion < cached.metaVersion) { proof.pending = true; this.townPayFailKind = 'other'; return reject; }
           const age = Date.now() - proof.at;
           if (age >= 0 && age < PAY_PREVIEW_MS && workTermsMatch(first,cached,street) && guard(cached)()) {
             this.residenceNotice = '';
+            this.townPayFailKind = '';
             proof.pending = false;
             return guard(cached);
           }
@@ -3273,15 +3311,29 @@ export class LifeWorld implements World {
         proof.pending = true;
       }
       // 详情没有实例号，前后目录及本人登记夹住本次完整读取，任何变化都不锁薪。
-      const detail = await hubGetTown(url,id,{timeoutMs:remaining()});
+      const r2 = readRetry();
+      const detail = await hubGetTown(url,id,{ timeoutMs: r2.timeoutMs, ...r2.retryOpts });
       const meta = detail.meta, name = this.residentStreet(resident,meta);
-      if (!valid() || !name || !meta || !detail.townView || !workTermsMatch(first,meta,name)) return reject;
-      const [again,lastList] = await Promise.all([this.readResidence(auth,remaining()),hubListTowns(url,remaining())]);
+      if (!valid() || !name || !meta || !detail.townView || !workTermsMatch(first,meta,name)) {
+        this.townPayFailKind = !detail.ok ? 'network' : 'other';
+        return reject;
+      }
+      const r3 = readRetry();
+      const [again,lastList] = await Promise.all([
+        this.readResidence(auth, r3.timeoutMs, r3.retryOpts),
+        hubListTowns(url, r3.timeoutMs, r3.retryOpts),
+      ]);
       const last = lastList.ok && payTown(lastList.towns,id);
       if (!valid() || this.townRefreshInFlight || this.hubTownMeta !== cached) return reject;
       if (!again || this.residentStreet(again,meta) !== name || !last || first.townInstanceId !== last.townInstanceId
-        || !workTermsMatch(last,meta,name)) { this.recordResidenceIssue(auth,again); return reject; }
+        || !workTermsMatch(last,meta,name)) {
+        this.townPayFailKind = (!again || !lastList.ok) ? (again === null ? 'no_residence' : 'network') : 'other';
+        this.recordResidenceIssue(auth,again);
+        return reject;
+      }
       this.acceptResidence(resident,name);
+      this.townPayFailKind = '';
+      this.townRetryAfterMs = 0;
       street = name;
       current = this.townReadGuard(generation);
       this.displayResidence = {at:Date.now(), value:resident, valid:current};
@@ -3296,7 +3348,7 @@ export class LifeWorld implements World {
     };
     let timer: ReturnType<typeof setTimeout>;
     const timeout = new Promise<typeof reject>(resolve => {
-      timer = setTimeout(() => { expired = true; resolve(reject); }, remaining());
+      timer = setTimeout(() => { expired = true; this.townPayFailKind = 'network'; resolve(reject); }, remaining());
     });
     const result = Promise.race([check().catch(() => reject),timeout]).finally(() => {
       clearTimeout(timer);
@@ -4490,9 +4542,13 @@ export class LifeWorld implements World {
   }
 
   /** 原目录轮询只能收回已过期的关联，不能凭一次名单给访客换城。 */
-  private async readTownList(url:string,timeoutMs=4000) {
+  private async readTownList(
+    url: string,
+    timeoutMs = 4000,
+    retryOpts?: { retries?: number; retryDelayMs?: number; totalTimeoutMs?: number; retryNetworkOnly?: boolean },
+  ) {
     const p=this.heritagePoll, seq=this.heritageSeq;
-    const result=await hubListTowns(url,timeoutMs);
+    const result=await hubListTowns(url,timeoutMs,retryOpts);
     if (p && p===this.heritagePoll && seq===this.heritageSeq && p.auth.hubUrl===url &&
       (!result.ok || p.exchange && !inDirectory(p.exchange.data,result.towns))) this.clearExchange(p);
     if (p && !p.visitor && p.binding && p===this.heritagePoll && seq===this.heritageSeq && p.auth.hubUrl===url &&
@@ -4930,9 +4986,17 @@ export class LifeWorld implements World {
   }
 
   private unpricedShift(): string {
-    return this.residenceNotice === NO_RESIDENCE || this.residenceNotice === SHOP_REVIEW
-      ? this.residenceNotice+'本城岗位工资未核价，未接班、未扣材料，也未占用班次。'
-      : this.residenceNotice+UNPRICED_SHIFT;
+    if (this.residenceNotice === NO_RESIDENCE || this.residenceNotice === SHOP_REVIEW) {
+      return this.residenceNotice + '本城岗位工资未核价，未接班、未扣材料，也未占用班次。';
+    }
+    if (this.townPayFailKind === 'auth' || this.hubAuthError) {
+      const detail = this.hubAuthError ? `（${this.hubAuthError}）` : '';
+      return `总服身份认证异常${detail}，本城岗位工资暂未核价，未接班、未扣材料，也未占用班次。请检查登录状态或重启桌面端后重试接班。`;
+    }
+    if (this.townPayFailKind === 'network') {
+      return '总服连接超时或网络波动，本城岗位工资暂未核价，未接班、未扣材料，也未占用班次。请检查网络连接后，在「此刻 → 状态灯说明」点「重读城设定」，再重试接班。';
+    }
+    return this.residenceNotice + UNPRICED_SHIFT;
   }
 
   private payrollWarning(): string {
@@ -5039,6 +5103,9 @@ export class LifeWorld implements World {
     if (!opts.force && this.lastTownFetchMs > 0 && Date.now() - this.lastTownFetchMs < minInterval) {
       return false;
     }
+    if (!opts.force && this.lastTownFetchMs > 0 && this.townRetryAfterMs > Date.now()) {
+      return false;
+    }
     // 正在出工核价时，非强制后台刷新直接礼让，避免与 verifyTownPay 并发撞车。
     if (!opts.force && this.townPayRead?.valid()) {
       return false;
@@ -5059,6 +5126,13 @@ export class LifeWorld implements World {
         const current = this.townReadGuard(generation);
         const deadline = Date.now() + 6000;
         const remaining = () => Math.max(1,deadline-Date.now());
+        const readRetry = () => {
+          const rem = remaining();
+          return {
+            timeoutMs: Math.min(rem, 4500),
+            retryOpts: { retries: 1, retryDelayMs: 250, totalTimeoutMs: rem, retryNetworkOnly: true },
+          };
+        };
         const hasValidSnapshot = Boolean(
           !opts.force && !opts.initial
           && this.state.hubTownId
@@ -5067,41 +5141,72 @@ export class LifeWorld implements World {
           && this.townPayCache?.valid()
           && !this.pendingPreview(),
         );
+        const isCrossDay = this.residenceDay !== '' && this.residenceDay !== localDateKey(this.now());
+        const hasCrossDayTransientKeep = Boolean(
+          !opts.force && !opts.initial && isCrossDay
+          && this.state.hubTownId
+          && this.hubTownMeta?.id === this.state.hubTownId
+          && this.town.source === 'server'
+          && this.townPayCache?.valid()
+          && !this.residenceNotice,
+        );
+        const canKeepOnTransient = hasValidSnapshot || hasCrossDayTransientKeep;
         const backoffTransient = () => {
-          this.lastTownFetchMs = Math.max(this.lastTownFetchMs, Date.now() - Math.max(0, minInterval - 120_000));
+          if (hasCrossDayTransientKeep) {
+            this.lastTownFetchMs = Math.max(1, Date.now());
+            this.townRetryAfterMs = Date.now() + 60_000;
+          } else {
+            this.lastTownFetchMs = Math.max(this.lastTownFetchMs, Date.now() - Math.max(0, minInterval - 120_000));
+          }
+        };
+        const backoffColdFailure = () => {
+          // 冷启/无缓存网络瞬断不干等 10 分钟，设为 60 秒后允许自动重试自愈。
+          const routineWindow = Math.min(minInterval || 10 * 60_000, 10 * 60_000);
+          this.lastTownFetchMs = Math.max(1, Date.now() - Math.max(0, routineWindow - 60_000));
+          this.townRetryAfterMs = Date.now() + 60_000;
         };
         // 仅普通面板轮询可在本日短时沿用已核的本人登记。重读、跨日和新班永远重新读取。
         const saved = this.displayResidence;
         const age = saved ? Date.now()-saved.at : -1;
         const reuse = !opts.force && !this.residenceNotice && this.residenceDay === localDateKey(this.now())
           && !this.mayorFeed()?.failure && saved && age >= 0 && age < 15*60_000 && saved.valid();
-        let resident = reuse ? saved.value : await this.readResidence(auth,remaining());
+        const rMe = readRetry();
+        let resident = reuse ? saved.value : await this.readResidence(auth, rMe.timeoutMs, rMe.retryOpts);
         if (!current() || this.movingTown) return false;
         if (resident === null && auth && opts.initial && this.cfg.hubTownId?.trim()) {
           resident = await this.firstResidence(auth,target,current,remaining);
           if (!current() || this.movingTown) return false;
         }
         if (!resident) {
-          if (resident === undefined && hasValidSnapshot) {
+          if (resident === undefined && canKeepOnTransient) {
             backoffTransient();
             return false;
           }
-          this.residenceDay = localDateKey(this.now());
-          this.showUnverifiedResidence(auth,resident);
-          this.lastTownFetchMs = Date.now();
           if (resident === null) {
-            const cities = await hubListTowns(hubUrl,remaining());
+            this.residenceDay = localDateKey(this.now());
+            this.lastTownFetchMs = Date.now();
+            this.townRetryAfterMs = 0;
+          } else {
+            backoffColdFailure();
+          }
+          this.showUnverifiedResidence(auth,resident);
+          if (resident === null) {
+            const rCities = readRetry();
+            const cities = await hubListTowns(hubUrl, rCities.timeoutMs, rCities.retryOpts);
             if (current() && cities.ok) this.hubTownsCache = cities.towns;
           }
           return false;
         }
-        this.residenceDay = localDateKey(this.now());
         const tid = resident.townId;
         const unchanged = tid === target && this.hubTownMeta?.id === tid && this.hubTownMeta.name === resident.townName;
+        const rBatch = readRetry();
         const [townRes, listRes, catRes] = await Promise.all([
           hubGetTown(hubUrl, tid, {
-            etag: opts.force || !unchanged ? undefined : this.hubTownEtag, timeoutMs:remaining() }),
-          this.readTownList(hubUrl,remaining()),
+            etag: opts.force || !unchanged ? undefined : this.hubTownEtag,
+            timeoutMs: rBatch.timeoutMs,
+            ...rBatch.retryOpts,
+          }),
+          this.readTownList(hubUrl, rBatch.timeoutMs, rBatch.retryOpts),
           hubGetCatalogSnapshot(hubUrl, { ext:'life', townId:tid,
             etag: opts.force || !unchanged ? undefined : this.hubCatalogEtag, token:auth?.token, timeoutMs:remaining() }),
         ]);
@@ -5110,7 +5215,7 @@ export class LifeWorld implements World {
           && (!townRes.status || townRes.status >= 500 || townRes.status === 408 || townRes.status === 429)
           && unchanged
           && this.residentStreet(resident, this.hubTownMeta) === this.state.street;
-        if (transientTownFail && hasValidSnapshot) {
+        if (transientTownFail && canKeepOnTransient) {
           backoffTransient();
           return false;
         }
@@ -5119,18 +5224,24 @@ export class LifeWorld implements World {
         const street = this.residentStreet(resident,meta);
         const changed = tid !== target || this.state.hubTownId !== tid || street !== this.state.street;
         const matched = !!(street && row && meta && workTermsMatch(row,meta,street));
-        if (!listRes.ok && townRes.notModified && unchanged && !changed && hasValidSnapshot) {
+        if (!listRes.ok && townRes.notModified && unchanged && !changed && canKeepOnTransient) {
           backoffTransient();
           return false;
         }
+        this.residenceDay = localDateKey(this.now());
         this.lastTownFetchMs = Date.now();
+        this.townRetryAfterMs = 0;
         // 304 的版本不含实例。登记发生变化时须读到完整、相符的街道配置。
         if (!meta || !street || !townRes.ok || changed && (!matched || !townRes.townView)) {
+          if (!townRes.ok && (!townRes.status || townRes.status >= 500 || townRes.status === 408 || townRes.status === 429)) {
+            backoffColdFailure();
+          }
           this.showUnverifiedResidence(auth,resident);
           return false;
         }
         if (changed && auth) {
-          const last = await this.readResidence(auth,remaining());
+          const rLast = readRetry();
+          const last = await this.readResidence(auth, rLast.timeoutMs, rLast.retryOpts);
           if (!current() || this.movingTown) return false;
           if (!last || last.townId !== tid || last.townName !== resident.townName || last.street !== resident.street) {
             this.showUnverifiedResidence(auth,last);
@@ -5139,6 +5250,7 @@ export class LifeWorld implements World {
         }
         const sameHome = target === tid && (!this.state.hubTownId || this.state.hubTownId === tid);
         this.acceptResidence(resident,street);
+        this.townPayFailKind = '';
         if (!reuse || changed) this.displayResidence = { at:Date.now(), value:resident, valid:this.townReadGuard(generation) };
         if (listRes.ok) this.hubTownsCache = listRes.towns;
         if (catRes.ok && !catRes.notModified) {
@@ -12721,22 +12833,54 @@ export class LifeWorld implements World {
     });
   }
 
-  private pinHandleToHomeWall(handle: string, now: Date, title: string, strictHome?: boolean): { pinnedCount: number; cap: number } {
+  private resolveWallPhotoLabel(id: string): string {
+    if (!id) return '';
+    if (id.startsWith('life:')) {
+      const rec = this.photoBook.get(id.slice(5));
+      if (rec?.title) return rec.title;
+    }
+    if (id.startsWith('mod:')) {
+      const ws = this.getWorkshopCatalog().photos.find((p) => p.nsId === id);
+      if (ws?.title) return ws.title;
+    }
+    const pins = Array.isArray(this.state.dlcCompanion?.pinnedReturnPhotos)
+      ? (this.state.dlcCompanion!.pinnedReturnPhotos as Array<Record<string, unknown>>)
+      : [];
+    const hit = pins.find((p) => p && (p.photoId === id || p.bundleItemId === id));
+    if (hit) {
+      const cap = typeof hit.caption === 'string' ? hit.caption.trim() : '';
+      if (cap) return cap;
+      const tags = Array.isArray(hit.sceneTags) ? (hit.sceneTags as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim()) : [];
+      if (tags.length) return tags.slice(0, 2).join('·');
+    }
+    return id;
+  }
+
+  private pinHandleToHomeWall(
+    handle: string,
+    now: Date,
+    title: string,
+    strictHome?: boolean,
+  ): { pinnedCount: number; cap: number; evicted?: { id: string; title: string } } {
     this.state.homeDecor = this.state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] };
     const atHome = strictHome ?? this.isStrictlyAtHome(readJourney(this.opts.dataDir, now));
     const hb = computeHomePassiveBonuses(this.state.homeDecor, this.getWorkshopCatalog().furniture, { atHome });
     const cap = Math.max(2, hb.photoWallSlotsUnlocked || 2);
+    let evicted: { id: string; title: string } | undefined;
     if (!this.state.homeDecor.photoWallIds.includes(handle)) {
       if (this.state.homeDecor.photoWallIds.length >= cap) {
         const dropped = this.state.homeDecor.photoWallIds.shift();
-        if (dropped?.startsWith('life:')) this.photoBook.setPinned(dropped.slice(5), false);
+        if (dropped) {
+          evicted = { id: dropped, title: this.resolveWallPhotoLabel(dropped) };
+          if (dropped.startsWith('life:')) this.photoBook.setPinned(dropped.slice(5), false);
+        }
       }
       this.state.homeDecor.photoWallIds.push(handle);
     }
     if (handle.startsWith('life:')) this.photoBook.setPinned(handle.slice(5), true);
     remember(this.state, `把「${title}」钉上了家里照片墙。`, now);
     this.saveDeliveredState();
-    return { pinnedCount: this.state.homeDecor.photoWallIds.length, cap };
+    return { pinnedCount: this.state.homeDecor.photoWallIds.length, cap, ...(evicted ? { evicted } : {}) };
   }
 
   private dressingStatus(now: Date, backend: LifeImageBackend, policy: CenterReferencePolicy | null) {
@@ -13335,17 +13479,39 @@ export class LifeWorld implements World {
     return { ok: true, photo: updated };
   }
 
-  public pinLifePhoto(photoId: string, pinned: boolean): { ok: boolean; reason?: string; photoWallIds: string[] } {
-    const rec = this.photoBook.get(photoId);
-    if (!rec) return { ok: false, reason: '相册里没找到这张照片。', photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])] };
+  public pinLifePhoto(
+    photoId: string,
+    pinned: boolean,
+  ): { ok: boolean; reason?: string; photoWallIds: string[]; evicted?: { id: string; title: string }; cap?: number } {
+    const rawId = String(photoId ?? '').trim();
+    const rec = this.photoBook.get(rawId) ?? (rawId.startsWith('life:') ? this.photoBook.get(rawId.slice(5)) : null);
     if (pinned) {
-      this.pinHandleToHomeWall(rec.handle, this.now(), rec.title);
-    } else {
-      this.state.homeDecor = this.state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] };
-      this.state.homeDecor.photoWallIds = this.state.homeDecor.photoWallIds.filter((id) => id !== rec.handle);
+      if (!rec) return { ok: false, reason: '相册里没找到这张照片。', photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])] };
+      const r = this.pinHandleToHomeWall(rec.handle, this.now(), rec.title);
+      this.emitLifeBroadcast(this.now());
+      return {
+        ok: true,
+        photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])],
+        cap: r.cap,
+        ...(r.evicted ? { evicted: r.evicted } : {}),
+      };
+    }
+    this.state.homeDecor = this.state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] };
+    if (rec) {
+      this.state.homeDecor.photoWallIds = this.state.homeDecor.photoWallIds.filter((id) => id !== rec.handle && id !== rec.id);
       this.photoBook.setPinned(rec.id, false);
       this.saveDeliveredState();
+      this.emitLifeBroadcast(this.now());
+      return { ok: true, photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])] };
     }
+    const wall = this.state.homeDecor.photoWallIds;
+    const targetIdx = wall.findIndex((id) => id === rawId || id === `life:${rawId}`);
+    if (targetIdx < 0) {
+      return { ok: false, reason: '照片墙或相册里没找到这张照片。', photoWallIds: [...wall] };
+    }
+    const [removed] = wall.splice(targetIdx, 1);
+    if (removed?.startsWith('life:')) this.photoBook.setPinned(removed.slice(5), false);
+    this.saveDeliveredState();
     this.emitLifeBroadcast(this.now());
     return { ok: true, photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])] };
   }
@@ -13425,6 +13591,7 @@ export class LifeWorld implements World {
       const hasImage = this.photoBook.hasImageFile(p);
       return {
         ...p,
+        pinnedToWall: wallIds.has(p.handle) || wallIds.has(p.id),
         previewUrl: includeDataUrl ? this.photoBook.readImageDataUrl(p.id) : null,
         hasImage,
         source: 'life' as const,
@@ -15712,6 +15879,17 @@ export class LifeWorld implements World {
         if (training && (kind === 'enroll' || action === 'enroll' || kind === 'attend' || action === 'attend')) {
           return { text: `未报名。这是单次培训，报名即开课，用 life_growth(kind="learn",action="learn",what="${training.id}")，仅查询用 life_growth(kind="learn",action="list")。` };
         }
+        if (action === 'allocate_knowledge') {
+          const conflictKeys = ['tier', 'course_id', 'courseId', 'course_name', 'courseName', 'course', 'name', 'id', 'cert', 'what', 'major'];
+          const badKind = Object.hasOwn(args, 'kind') && (typeof args.kind !== 'string' || kind !== 'learn');
+          if (badKind || conflictKeys.some(k => Object.hasOwn(args, k))) {
+            return {
+              ok: false,
+              text: '本次未扣费、未报名、未上课、未消耗学识点；分配学识请勿携带课程/证书字段或其它 kind。正确示例：life_growth(kind="learn", action="allocate_knowledge", domain="art", points=1)。',
+            };
+          }
+          return this.toolLearn().handler({ action, domain: args.domain, points: args.points }, ctx);
+        }
         if (isCourseRequest(args, kind, action)) return this.courseTool(args, kind, action);
         const certList = 'life_growth(kind="cert",action="list")';
         const learnList = 'life_growth(kind="learn",action="list")';
@@ -17464,16 +17642,17 @@ export class LifeWorld implements World {
         const savedUsableHere = Boolean(
           this.state.job.what && (savedDef ? jobAllowedAt(savedDef, phase, city) : (!this.state.job.id.startsWith('mod:') && phase === 'home')),
         );
+        const awayTripWork = effPhase === 'staying' && !this.isStrictlyAtHome(j) && phase === 'staying';
         if (action === 'list' || (!resolvedWhat && (phase !== 'home' || !savedUsableHere))) {
           const part = partitionAndSortJobs(
             this.state,
-            { phase, city, settledCity: city, cityName: city, townBuffs: this.currentTownBuffs(), streetFactor: streetGainFactor(this.currentStreetMods(), 'work') },
+            { phase, city, settledCity: city, cityName: city, townBuffs: awayTripWork ? {} : this.currentTownBuffs(), streetFactor: streetGainFactor(phase === 'home' ? this.currentStreetMods() : undefined, 'work') },
             allJobs,
             now.getTime(),
           );
           const target = action === 'list' && resolvedWhat ? findJob(resolvedWhat, allJobs) : null;
-          const warning = this.payrollWarning();
-          const payPending = this.pendingPreview();
+          const warning = awayTripWork ? '' : this.payrollWarning();
+          const payPending = !awayTripWork && this.pendingPreview();
           const page = target ? {
             eligible: part.eligible.filter(x => x.jobId === target.id),
             ineligible: part.ineligible.filter(x => x.jobId === target.id),
@@ -17503,7 +17682,7 @@ export class LifeWorld implements World {
         const targetDef = resolvedWhat ? findJob(resolvedWhat, allJobs) : null;
         const switchForTomorrow = this.state.job.lastAt === localDateKey(now) && targetDef
           && targetDef.id !== this.state.job.id && targetDef.name !== this.state.job.what;
-        if (action !== 'switch' && !switchForTomorrow && this.needsTownPay() && !isBusy(this.state,now)
+        if (action !== 'switch' && !switchForTomorrow && !awayTripWork && this.needsTownPay() && !isBusy(this.state,now)
           && this.state.job.lastAt !== localDateKey(now)) {
           const priced = await this.verifyTownPay();
           const latest = this.now(), place = readJourney(this.opts.dataDir,latest);
@@ -17513,7 +17692,7 @@ export class LifeWorld implements World {
           }
           city = this.settledCityName(place);
         }
-        const buffs = this.currentTownBuffs();
+        const buffs = awayTripWork ? {} : this.currentTownBuffs();
         const streetMods = phase === 'home' ? this.currentStreetMods() : undefined;
         if (action === 'switch' || switchForTomorrow) {
           const before = structuredClone(this.state);
@@ -17546,7 +17725,7 @@ export class LifeWorld implements World {
           draft, resolvedWhat, now, workOpts.phase, workOpts.streetMods, workOpts.city, workOpts.jobs, workOpts.strictHome, workOpts.wakeHm, buffs,
         ));
         const selected = resolvedWhat ? targetDef : savedDef;
-        if (selected && workQuote.ok && workQuote.quote && this.needsTownPay()) {
+        if (selected && workQuote.ok && workQuote.quote && !awayTripWork && this.needsTownPay()) {
           const changed = this.lowerPayNotice('work:'+selected.id, workQuote.quote.dailyPay, request, !!(jobId || what));
           if (changed) return {ok:false, text:changed};
         }
@@ -27549,7 +27728,7 @@ export class LifeWorld implements World {
           },
           recipe: {
             type: 'string',
-            description: '配方id/名或新辅修菜系。',
+            description: '顶层配方id/名或辅修菜系',
           },
           mode: {
             type: 'string',
@@ -27571,7 +27750,7 @@ export class LifeWorld implements World {
           },
           custom: {
             type: 'object',
-            description: 'save_custom 自创菜谱或工坊配方参数对象。',
+            description: '仅 save_custom自创配方，勿用于工坊下厨。',
             additionalProperties: true,
           },
         },
@@ -27792,6 +27971,27 @@ export class LifeWorld implements World {
         }
 
         if (action === 'workbench') {
+          if (args?.custom !== undefined) {
+            const topRecipe = String(args?.recipe ?? '').trim();
+            const cObj = args.custom && typeof args.custom === 'object' && !Array.isArray(args.custom)
+              ? args.custom as Record<string, unknown>
+              : null;
+            const nested = cObj
+              ? String(cObj.recipe ?? cObj.craft ?? cObj.id ?? cObj.name ?? '').trim()
+              : '';
+            const modeVal = typeof args?.mode === 'string' && args.mode.trim() ? args.mode.trim() : 'store';
+            const exampleRecipe = topRecipe || nested || 'wb_loquat_paste';
+            if (topRecipe) {
+              return {
+                ok: false,
+                text: `尚未开工、未扣料未扣费：检测到同时传入顶层 recipe（「${topRecipe}」）与 custom 字段。custom 仅用于 action="save_custom" 保存自创配方，普通工坊制作请去掉 custom 并仅传顶层参数：life_cook(action="workbench", recipe="${exampleRecipe}", mode="${modeVal}")。`,
+              };
+            }
+            return {
+              ok: false,
+              text: `尚未开工、未扣料未扣费：custom 仅用于 action="save_custom" 保存自创配方，普通工坊制作请把配方放到顶层 recipe。正确示例：life_cook(action="workbench", recipe="${exampleRecipe}", mode="${modeVal}")。`,
+            };
+          }
           const wbPick = String(args?.recipe ?? '').trim();
           if (!wbPick) {
             const evals = evaluateAllWorkbenchRecipes(this.state, merged.workbenches);
@@ -27865,6 +28065,27 @@ export class LifeWorld implements World {
         }
 
         if (action === 'cook') {
+          if (args?.custom !== undefined) {
+            const topRecipe = String(args?.recipe ?? '').trim();
+            const cObj = args.custom && typeof args.custom === 'object' && !Array.isArray(args.custom)
+              ? args.custom as Record<string, unknown>
+              : null;
+            const nested = cObj
+              ? String(cObj.recipe ?? cObj.craft ?? cObj.id ?? cObj.name ?? '').trim()
+              : '';
+            const modePart = typeof args?.mode === 'string' && args.mode.trim() ? `, mode="${args.mode.trim()}"` : '';
+            const exampleRecipe = topRecipe || nested || '番茄炒蛋';
+            if (topRecipe) {
+              return {
+                ok: false,
+                text: `尚未开工、未扣料未扣费：检测到同时传入顶层 recipe（「${topRecipe}」）与 custom 字段。custom 仅用于 action="save_custom" 保存自创配方，普通下厨请去掉 custom 并仅传顶层参数：life_cook(action="cook", recipe="${exampleRecipe}"${modePart})。`,
+              };
+            }
+            return {
+              ok: false,
+              text: `尚未开工、未扣料未扣费：custom 仅用于 action="save_custom" 保存自创配方，普通下厨请把配方放到顶层 recipe。正确示例：life_cook(action="cook", recipe="${exampleRecipe}"${modePart})。`,
+            };
+          }
           const mode = args?.mode === 'store' ? 'store' : 'eat';
           const buffs = this.currentTownBuffs();
           const cookDateKey = herLocalMoment(j, now).dateKey;
@@ -29819,10 +30040,49 @@ export class LifeWorld implements World {
           }
           /* 单 44：全部写操作走串行请求草稿事务 —— 落盘成功才提交并广播，失败只丢弃本次草稿、队列不吞。 */
           const r = unpackJourneyItem(draft, actionRaw as JourneyUnpackAction, bundleItemId, now.getTime());
-          if (r.ok) this.recomputeMoodOnDraft(draft);
+          if (r.ok) {
+            if (actionRaw === 'pin_photo' && r.item && Array.isArray((r.item as any).evictedIds)) {
+              const evictedIds = (r.item as any).evictedIds as string[];
+              const pins = Array.isArray(draft.dlcCompanion?.pinnedReturnPhotos)
+                ? (draft.dlcCompanion!.pinnedReturnPhotos as Array<Record<string, unknown>>)
+                : [];
+              const wsPhotos = this.getWorkshopCatalog().photos;
+              const enriched = evictedIds.map((eid) => {
+                if (eid.startsWith('life:')) {
+                  const rec = this.photoBook.get(eid.slice(5));
+                  if (rec?.title) return { id: eid, title: rec.title };
+                }
+                if (eid.startsWith('mod:')) {
+                  const ws = wsPhotos.find((p) => p.nsId === eid);
+                  if (ws?.title) return { id: eid, title: ws.title };
+                }
+                const hit = pins.find((p) => p && (p.photoId === eid || p.bundleItemId === eid));
+                const cap = typeof hit?.caption === 'string' ? hit.caption.trim() : '';
+                const tags = Array.isArray(hit?.sceneTags)
+                  ? (hit!.sceneTags as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim())
+                  : [];
+                return { id: eid, title: cap || (tags.length ? tags.slice(0, 2).join('·') : '') || eid };
+              });
+              (r.item as any).evicted = enriched;
+              const wallLen = Number((r.item as any).wallCount ?? draft.homeDecor?.photoWallIds?.length ?? 6);
+              const capTxt = String((r.item as any).caption || (r.item as any).photoId || bundleItemId);
+              const evictedNote = enriched.length
+                ? `墙面已满（${wallLen}/6），已自动撤下最早挂上的${enriched.map((e) => `「${e.title}」`).join('、')}为新照腾位。`
+                : '';
+              r.text = `已把「${capTxt}」挂上软木照片墙（墙面当前 ${wallLen}/6 张；仅文字摘要与场景标签，不杜撰像素）。${evictedNote}`;
+            }
+            this.recomputeMoodOnDraft(draft);
+          }
           return r;
         });
         if (generation !== this.stateGeneration) return { ok: false, errorCode: 'STATE_CLEARED', text: '生活档案刚刚被清理，本次操作已取消。', queue: [] };
+        if (res.ok && actionRaw === 'pin_photo' && res.item && Array.isArray((res.item as any).evictedIds)) {
+          for (const eid of (res.item as any).evictedIds as string[]) {
+            if (typeof eid === 'string' && eid.startsWith('life:')) {
+              this.photoBook.setPinned(eid.slice(5), false);
+            }
+          }
+        }
         return res;
       },
     };
@@ -30457,13 +30717,21 @@ export class LifeWorld implements World {
           this.state.homeDecor = this.state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] };
           const hb = computeHomePassiveBonuses(this.state.homeDecor, cat.furniture, { atHome: this.isStrictlyAtHome(this.journey) });
           const cap = Math.max(2, hb.photoWallSlotsUnlocked || 2);
+          let droppedLabel = '';
           if (!this.state.homeDecor.photoWallIds.includes(photo.nsId)) {
-            if (this.state.homeDecor.photoWallIds.length >= cap) this.state.homeDecor.photoWallIds.shift();
+            if (this.state.homeDecor.photoWallIds.length >= cap) {
+              const dropped = this.state.homeDecor.photoWallIds.shift();
+              if (dropped) {
+                droppedLabel = this.resolveWallPhotoLabel(dropped);
+                if (dropped.startsWith('life:')) this.photoBook.setPinned(dropped.slice(5), false);
+              }
+            }
             this.state.homeDecor.photoWallIds.push(photo.nsId);
           }
           remember(this.state, `把「${photo.title}」钉上了家里照片墙。`, now);
           this.saveDeliveredState();
-          return { text: `已把「${photo.title}」（${photo.nsId}）挂上照片墙（墙面当前 ${this.state.homeDecor.photoWallIds.length}/${cap} 张）。` };
+          const dropNote = droppedLabel ? `墙面已满（${this.state.homeDecor.photoWallIds.length}/${cap}），已自动撤下最早挂上的「${droppedLabel}」为新照腾位。` : '';
+          return { text: `已把「${photo.title}」（${photo.nsId}）挂上照片墙（墙面当前 ${this.state.homeDecor.photoWallIds.length}/${cap} 张）。${dropNote}` };
         }
         const nowMs = now.getTime();
         const lastViewMs = this.photoViewCooldown.get(photo.nsId) ?? 0;
@@ -30777,7 +31045,8 @@ export class LifeWorld implements World {
           const target = pid || this.photoBook.list()[0]?.id || '';
           if (!target) return { text: '生活相册里还没有可挂墙的照片。' };
           const res = this.pinLifePhoto(target, true);
-          return { text: res.ok ? `已将生活照 ${target} 钉上家里客厅照片墙（墙面共 ${res.photoWallIds.length} 张）。` : (res.reason ?? '没能挂上照片墙。') };
+          const dropNote = res.evicted ? `墙面已满（${res.photoWallIds.length}/${res.cap ?? 6}），已自动撤下最早挂上的「${res.evicted.title}」为新照腾位。` : '';
+          return { text: res.ok ? `已将生活照 ${target} 钉上家里客厅照片墙（墙面共 ${res.photoWallIds.length} 张）。${dropNote}` : (res.reason ?? '没能挂上照片墙。') };
         }
         if (this.inJourneyTripForPhoto()) {
           return { text: '这次没拍成：现在正在出门旅行途中，旅途留影请改用环游世界的 journey_photo（life_photo 只管在家与日常生活）。' };
@@ -32486,7 +32755,13 @@ export class LifeWorld implements World {
       }
       if (method === 'photoPin') {
         const res = this.pinLifePhoto(String(raw?.id ?? ''), raw?.pinned !== false);
-        return { ...res, photos: this.albumSnapshot({ includeDataUrl: false }), photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])] };
+        return {
+          ...res,
+          message: res.ok ? (raw?.pinned === false ? '已撤下照片墙 ✓' : '已钉上照片墙 ✓') : res.reason,
+          ...this.homeSnapshotPayload(now),
+          photos: this.albumSnapshot({ includeDataUrl: false }),
+          photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])],
+        };
       }
       if (method === 'photoRegen') {
         const mode = raw?.mode === 'recorded' ? 'recorded' : 'current';
@@ -35649,6 +35924,7 @@ export class LifeWorld implements World {
             neighbor: listCabinetCandidates(s, 'neighbor', getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches),
           },
           photos: this.albumSnapshot({ includeDataUrl: false }),
+          pinnedReturnPhotos: Array.isArray(this.state.dlcCompanion?.pinnedReturnPhotos) ? this.state.dlcCompanion!.pinnedReturnPhotos : [],
         }),
       };
     }

@@ -234,6 +234,8 @@ export interface UiSnapshotV2 {
       city: string;
       previewUrl: string | null;
       hasImage?: boolean;
+      source?: 'life' | 'workshop' | 'journey_return';
+      sceneTags?: string[];
     }>;
   };
   artifactsGallery?: {
@@ -304,7 +306,9 @@ export interface BuildUiV2Input {
   }>;
   /** 单 44：荣誉柜/珍藏角可入柜候选（由 state 侧按真实库存与互斥规则算出）。 */
   cabinetCandidates?: { honor: CabinetCandidate[]; neighbor: CabinetCandidate[] };
-  photos?: Array<LifePhotoRecord & { previewUrl: string | null; hasImage?: boolean }>;
+  photos?: Array<LifePhotoRecord & { previewUrl: string | null; hasImage?: boolean; source?: 'life' | 'workshop' }>;
+  /** 归途拆箱挂墙的旅行照记录（dlcCompanion.pinnedReturnPhotos）。 */
+  pinnedReturnPhotos?: unknown[];
   /** 单 36：{dataDir}/artifacts/ 文本作品列表（含正文，面板可直接阅读或按需 RPC 刷新）。 */
   articles?: Array<{ id: string; title: string; dateKey: string; summary: string; body: string }>;
   /** 单 39：二期爱好/每周场次/双周赛只读视图；未开二期 DLC 时保持 undefined（零占位）。 */
@@ -511,18 +515,105 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
   ];
   const candidates = input.cabinetCandidates ?? { honor: [], neighbor: [] };
 
-  const wallOwned = ownedSet.has('lr_photo_wall') || Boolean((input.photos || []).some((p) => p.pinnedToWall));
-  const wallPhotos = (input.photos || []).filter((p) => p.pinnedToWall).slice(0, 6).map((p) => ({
-    id: p.id,
-    handle: p.handle,
-    title: p.title,
-    caption: p.caption,
-    storyText: p.storyText,
-    dateKey: p.dateKey,
-    city: p.city,
-    previewUrl: p.previewUrl ?? null,
-    ...(typeof p.hasImage === 'boolean' ? { hasImage: p.hasImage } : {}),
-  }));
+  const rawWallIds = Array.isArray(input.homeDecor?.photoWallIds)
+    ? input.homeDecor!.photoWallIds.filter((x): x is string => typeof x === 'string' && !!x.trim())
+    : null;
+  const photoByKey = new Map<string, LifePhotoRecord & { previewUrl: string | null; hasImage?: boolean; source?: 'life' | 'workshop' }>();
+  for (const p of input.photos || []) {
+    if (p.handle) photoByKey.set(p.handle, p);
+    if (p.id) photoByKey.set(p.id, p);
+  }
+  const returnByKey = new Map<string, Record<string, unknown>>();
+  for (const rawPin of input.pinnedReturnPhotos || []) {
+    if (!rawPin || typeof rawPin !== 'object' || Array.isArray(rawPin)) continue;
+    const rp = rawPin as Record<string, unknown>;
+    const pid = typeof rp.photoId === 'string' ? rp.photoId.trim() : '';
+    const bid = typeof rp.bundleItemId === 'string' ? rp.bundleItemId.trim() : '';
+    if (pid) returnByKey.set(pid, rp);
+    if (bid && !returnByKey.has(bid)) returnByKey.set(bid, rp);
+  }
+  const wallPhotos: NonNullable<UiSnapshotV2['photoWall']>['items'] = [];
+  if (rawWallIds !== null) {
+    const seen = new Set<string>();
+    for (const wid of rawWallIds) {
+      if (wallPhotos.length >= 6 || seen.has(wid)) continue;
+      seen.add(wid);
+      const lifeHit = photoByKey.get(wid) ?? (wid.startsWith('life:') ? photoByKey.get(wid.slice(5)) : undefined);
+      if (lifeHit) {
+        wallPhotos.push({
+          id: lifeHit.id,
+          handle: lifeHit.handle,
+          title: lifeHit.title,
+          caption: lifeHit.caption,
+          storyText: lifeHit.storyText,
+          dateKey: lifeHit.dateKey,
+          city: lifeHit.city,
+          previewUrl: lifeHit.previewUrl ?? null,
+          ...(typeof lifeHit.hasImage === 'boolean' ? { hasImage: lifeHit.hasImage } : {}),
+          source: lifeHit.source ?? (wid.startsWith('mod:') ? 'workshop' : 'life'),
+        });
+        continue;
+      }
+      const rp = returnByKey.get(wid);
+      if (rp) {
+        const tags = Array.isArray(rp.sceneTags)
+          ? (rp.sceneTags as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim())
+          : [];
+        const caption = typeof rp.caption === 'string' ? rp.caption.trim() : '';
+        const storyText = typeof rp.storyText === 'string' ? rp.storyText.trim() : '';
+        const city = (typeof rp.city === 'string' && rp.city.trim())
+          ? rp.city.trim()
+          : (typeof rp.cityId === 'string' ? rp.cityId.trim() : '');
+        const pinnedAtMs = Number(rp.pinnedAtMs);
+        const dateKey = (typeof rp.dateKey === 'string' && rp.dateKey.trim())
+          ? rp.dateKey.trim()
+          : (Number.isFinite(pinnedAtMs) && pinnedAtMs > 0 ? new Date(pinnedAtMs + 8 * 3_600_000).toISOString().slice(0, 10) : '');
+        const pid = typeof rp.photoId === 'string' && rp.photoId.trim() ? rp.photoId.trim() : wid;
+        wallPhotos.push({
+          id: pid,
+          handle: wid,
+          title: caption || (tags.length ? tags.slice(0, 2).join('·') : '') || '归途留影',
+          caption,
+          storyText,
+          dateKey,
+          city,
+          previewUrl: null,
+          hasImage: false,
+          source: 'journey_return',
+          ...(tags.length ? { sceneTags: tags } : {}),
+        });
+        continue;
+      }
+      wallPhotos.push({
+        id: wid,
+        handle: wid,
+        title: '归途留影',
+        caption: '',
+        storyText: '',
+        dateKey: '',
+        city: '',
+        previewUrl: null,
+        hasImage: false,
+        source: 'journey_return',
+      });
+    }
+  } else {
+    for (const p of (input.photos || []).filter((x) => x.pinnedToWall).slice(0, 6)) {
+      wallPhotos.push({
+        id: p.id,
+        handle: p.handle,
+        title: p.title,
+        caption: p.caption,
+        storyText: p.storyText,
+        dateKey: p.dateKey,
+        city: p.city,
+        previewUrl: p.previewUrl ?? null,
+        ...(typeof p.hasImage === 'boolean' ? { hasImage: p.hasImage } : {}),
+        source: p.source ?? 'life',
+      });
+    }
+  }
+  const wallOwned = ownedSet.has('lr_photo_wall') || wallPhotos.length > 0;
 
   const souvenirRem = Math.max(0, Math.round(input.souvenirRemaining ?? 150));
 

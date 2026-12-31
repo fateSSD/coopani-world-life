@@ -114,6 +114,7 @@ function normalizeItem(raw: unknown, kind: JourneyReturnKind, tripId: string, id
       ...(tags && tags.length ? { sceneTags: tags } : {}),
       ...(str(raw.fileRef, 160) ? { fileRef: str(raw.fileRef, 160) } : {}),
       ...(str(raw.cityId, 60) ? { cityId: str(raw.cityId, 60) } : {}),
+      ...(str(raw.city, 60) ? { city: str(raw.city, 60) } : {}),
       ...(str(raw.dateKey, 16) ? { dateKey: str(raw.dateKey, 16) } : {}),
     };
   }
@@ -573,21 +574,42 @@ export function unpackJourneyItem(
         tripId: item.tripId,
         photoId,
         ...(item.fileRef ? { fileRef: item.fileRef } : {}),
+        ...(item.cityId ? { cityId: item.cityId } : {}),
+        ...(item.city ? { city: item.city } : {}),
+        ...(item.dateKey ? { dateKey: item.dateKey } : {}),
         caption: item.caption ?? '',
         storyText: item.storyText ?? '',
         sceneTags: Array.isArray(item.sceneTags) ? [...item.sceneTags] : [],
         pinnedAtMs: nowMs,
       });
+    } else {
+      if (!existingPin.cityId && item.cityId) existingPin.cityId = item.cityId;
+      if (!existingPin.city && item.city) existingPin.city = item.city;
+      if (!existingPin.dateKey && item.dateKey) existingPin.dateKey = item.dateKey;
     }
+    const evictedIds: string[] = [];
     if (!decor.photoWallIds.includes(photoId)) {
       decor.photoWallIds.push(photoId);
-      if (decor.photoWallIds.length > 6) decor.photoWallIds = decor.photoWallIds.slice(-6);
     }
+    if (decor.photoWallIds.length > 6) {
+      const dropCount = decor.photoWallIds.length - 6;
+      evictedIds.push(...decor.photoWallIds.slice(0, dropCount));
+      decor.photoWallIds = decor.photoWallIds.slice(-6);
+    }
+    const evicted = evictedIds.map((eid) => {
+      const found = pins.find((p) => p.photoId === eid || p.bundleItemId === eid);
+      const tags = Array.isArray(found?.sceneTags) ? (found.sceneTags as string[]).filter(Boolean) : [];
+      const title = String(found?.caption || (tags.length ? tags.slice(0, 2).join('·') : '') || eid);
+      return { id: eid, title };
+    });
+    const evictedNote = evicted.length
+      ? `墙面已满（${decor.photoWallIds.length}/6），已自动撤下最早挂上的${evicted.map((e) => `「${e.title}」`).join('、')}为新照腾位。`
+      : '';
     finishItem(state, item, { unpackAction: 'pin_photo', pinnedPhotoId: photoId, pinnedCaption: item.caption ?? '', pinnedSceneTags: item.sceneTags ?? [], pinnedAtMs: existingPin?.pinnedAtMs ?? nowMs }, pk, nowMs);
     return {
       ok: true,
       action,
-      text: `已把「${item.caption || photoId}」挂上软木照片墙（仅文字摘要与场景标签，不杜撰像素）。`,
+      text: `已把「${item.caption || photoId}」挂上软木照片墙（墙面当前 ${decor.photoWallIds.length}/6 张；仅文字摘要与场景标签，不杜撰像素）。${evictedNote}`,
       item: {
         bundleItemId: item.bundleItemId,
         photoId,
@@ -595,6 +617,9 @@ export function unpackJourneyItem(
         storyText: item.storyText ?? '',
         sceneTags: item.sceneTags ?? [],
         pinnedToWall: decor.photoWallIds.includes(photoId),
+        wallCount: decor.photoWallIds.length,
+        wallCap: 6,
+        ...(evictedIds.length ? { evictedIds, evicted } : {}),
       },
       queue: queueOf(state),
     };

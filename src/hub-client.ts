@@ -58,6 +58,8 @@ export interface HubRequestRetryOptions {
   retries?: number;
   /** `true` 等价于 retries=1（仍仅 GET/HEAD 生效）。 */
   retry?: boolean;
+  /** 仅对网络异常/超时（status=0）或 408 重试，不对 5xx 重试（保既有确定性调用契约）。 */
+  retryNetworkOnly?: boolean;
   /** 退避基数（毫秒，带指数与 0.75–1.25 抖动；默认 250）。 */
   retryDelayMs?: number;
   /** 整次调用（含重试与等待）的总时长上限；未给时由单次 timeout×尝试数自然有界。 */
@@ -555,7 +557,9 @@ export async function hubRequest<T = any>(
     const retryable = !result.ok
       && result.errorCode !== 'ABORTED'
       && result.errorCode !== 'NO_HUB_URL'
-      && (result.status === 0 || result.status >= 500);
+      && (opts.retryNetworkOnly
+        ? (result.status === 0 || result.status === 408)
+        : (result.status === 0 || result.status >= 500));
     if (!retryable || attempt >= maxAttempts) return result;
     if (opts.signal?.aborted) return abortedResult(attempt);
 
@@ -820,12 +824,21 @@ export async function hubGetHealthCapabilities(
   };
 }
 
-export async function hubListTowns(hubUrl: string, timeoutMs = 4000): Promise<{
+export async function hubListTowns(
+  hubUrl: string,
+  timeoutMs = 4000,
+  retryOpts?: HubRequestRetryOptions,
+): Promise<{
   ok: boolean;
   towns: HubTownSummary[];
   reason?: string;
 }> {
-  const res = await hubRequest<{ towns: HubTownSummary[] }>(hubUrl, '/v1/towns', { timeoutMs, strictEnvelope:true, redirect:'error' });
+  const res = await hubRequest<{ towns: HubTownSummary[] }>(hubUrl, '/v1/towns', {
+    timeoutMs,
+    strictEnvelope: true,
+    redirect: 'error',
+    ...(retryOpts ?? {}),
+  });
   if (!res.ok || !res.data) {
     return { ok: false, towns: [], reason: res.errorMessage };
   }
@@ -838,7 +851,7 @@ export async function hubListTowns(hubUrl: string, timeoutMs = 4000): Promise<{
 export async function hubGetTown(
   hubUrl: string,
   townId: string,
-  opts: { etag?: string; timeoutMs?: number } = {},
+  opts: { etag?: string; timeoutMs?: number } & HubRequestRetryOptions = {},
 ): Promise<{
   ok: boolean;
   notModified?: boolean;
@@ -865,6 +878,12 @@ export async function hubGetTown(
   }>(hubUrl, `/v1/towns/${encodeURIComponent(id)}`, {
     headers, strictEnvelope:true, redirect:'error',
     timeoutMs: opts.timeoutMs ?? 4000,
+    ...(opts.retries !== undefined ? { retries: opts.retries } : {}),
+    ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
+    ...(opts.retryNetworkOnly !== undefined ? { retryNetworkOnly: opts.retryNetworkOnly } : {}),
+    ...(opts.retryDelayMs !== undefined ? { retryDelayMs: opts.retryDelayMs } : {}),
+    ...(opts.totalTimeoutMs !== undefined ? { totalTimeoutMs: opts.totalTimeoutMs } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
   });
 
   if (res.notModified) {
@@ -2654,6 +2673,7 @@ export async function hubGetMe(
   hubUrl: string,
   token: string,
   timeoutMs = 4000,
+  retryOpts?: HubRequestRetryOptions,
 ): Promise<{
   ok: boolean;
   petId?: string;
@@ -2665,7 +2685,13 @@ export async function hubGetMe(
     petId: string;
     displayName?: string;
     residency: { townId: string; townName: string; street: string } | null;
-  }>(hubUrl, '/v1/core/pets/me', { token, timeoutMs, strictEnvelope:true, redirect:'error' });
+  }>(hubUrl, '/v1/core/pets/me', {
+    token,
+    timeoutMs,
+    strictEnvelope: true,
+    redirect: 'error',
+    ...(retryOpts ?? {}),
+  });
   if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
   return {
     ok: true,

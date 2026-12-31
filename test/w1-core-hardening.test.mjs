@@ -95,6 +95,8 @@ test('W1 盲审 P0-1：漏检自主入口在闲暇窗内按真实报价统一拦
     hen.pen.fedDay = '';
     hen.pen.sick = { kind: 'droopy', label: '精神打蔫', sinceAt: n.toISOString(), clinicFee: 18 };
     s.job.certs.push('厨师证');
+    s.certExpiredPendingRenew = { ...(s.certExpiredPendingRenew ?? {}), 厨师证: { expiredAt: n.toISOString(), fee: 50 } };
+    s.knowledge = 45;
     s.gear = [...(s.gear ?? []), 'calligraphy_desk'];
     s.skills.arts = 55;
     s.pantry = [{ id: 'p-yam', itemId: 'sweet_potato', name: '蜜薯红薯', qty: 2, kind: 'starch', freshVeg: true, origin: 'home-grown', unitCost: 3, acquiredAt: n.toISOString() }];
