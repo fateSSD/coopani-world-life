@@ -104,6 +104,7 @@ import {
   releasePartyGift,
   pendingPartyHosts,
   partyAvailability,
+  partySettleReasonLabel,
   type PartyPendingHost,
   type PartyPendingJoin,
   type PartyGuestRecord,
@@ -2667,6 +2668,8 @@ export class LifeWorld implements World {
 
   private townBulletin: string[] = [];
   private lastBulletinFetchMs = 0;
+  private lastPartyInboxSyncMs = 0;
+  private partySettledNotifiedIds = new Set<string>();
   private lastTownFetchMs = 0;
   private townRefreshInFlight: Promise<boolean> | null = null;
   private townRefreshForced = false;
@@ -3152,6 +3155,7 @@ export class LifeWorld implements World {
       this.townShopsEtag = '';
       this.townShopsEtagKey = '';
       this.lastBulletinFetchMs = 0;
+      this.lastPartyInboxSyncMs = 0;
       this.hubResidentsCache = [];
       this.townBulletin = [];
     }
@@ -5063,6 +5067,9 @@ export class LifeWorld implements World {
       }
       if (Date.now() - this.lastBulletinFetchMs >= 15 * 60_000) {
         await this.refreshTownMarket(generation);
+      } else if (auth && this.hasActiveOrPendingHubParty() && Date.now() - this.lastPartyInboxSyncMs >= 60_000) {
+        this.lastPartyInboxSyncMs = Date.now();
+        await this.syncHubInboxOnly(hubUrl, auth, now, generation);
       }
       return;
     }
@@ -5871,6 +5878,330 @@ export class LifeWorld implements World {
   }
 
   /** 拉取鱼市街黑板报、摊位与成交回执（Hub 模式下同步同城委托、收件箱、居民与私信列表）；单飞去重 + 8 路独立落缓存防单路超时木桶拖死其余 7 路。 */
+  /** 仅在存在开放中联机聚会或待核联机聚会单时为 true，避免无聚会时触发额外 /v1/inbox/sync。 */
+  private hasActiveOrPendingHubParty(): boolean {
+    const ps = this.state.partyState;
+    if (!ps) return false;
+    if (ps.activeHosted?.mode === 'hub' && ps.activeHosted.status === 'open') return true;
+    return Boolean(ps.pendingHost || (ps.otherHosts && ps.otherHosts.length > 0) || ps.pendingJoin);
+  }
+
+  /** 轻量级 Hub 收件箱同步（供 15 分钟重型市场同步、60 秒聚会在席轻轮询与面板 refreshParty 共用）。 */
+  private async syncHubInboxOnly(
+    hubUrl: string,
+    auth: HubAuthRecord,
+    now: Date,
+    generation: number,
+  ): Promise<void> {
+    const isCurrent = () => generation === this.stateGeneration && hubUrl === this.activeHubUrl();
+    this.lastPartyInboxSyncMs = Date.now();
+    await hubSyncInbox(hubUrl, auth.token, { sourceExt: 'life,core', afterId: this.hubInboxCursor, limit: 50 })
+      .then(async (inboxRes) => {
+        if (!isCurrent() || !inboxRes.ok) return;
+        const ackIds: number[] = [];
+        // 未落稳的鲸联券流水事件绝不 ACK、绝不越游标（最小受阻 id 决定游标上限）。
+        const blockedIds = new Set<number>();
+        const gateWhaleLedger = (ev: HubInboxEvent, entry: unknown): void => {
+          const res = this.recordWhaleLedger(entry);
+          if (!res.persisted) blockedIds.add(ev.id);
+        };
+        const marketEvents = inboxRes.events
+          .filter(ev => ['market.order_created', 'market.buyback_settled', 'market.buyback_returned', 'market.item_used'].includes(ev.eventType))
+          .sort((a, b) => a.id - b.id);
+        const marketEventSet = new Set<HubInboxEvent>(marketEvents);
+        let minBlockedMarketId = Number.POSITIVE_INFINITY;
+        if (marketEvents.length) {
+          const ledger = this.state.whale ??= {};
+          const fresh = marketEvents.filter(ev => ev.id > (ledger.received ?? 0));
+          const committedFresh: HubInboxEvent[] = [];
+          for (const ev of fresh) {
+            if (ev.eventType === 'market.order_created' && ev.payload?.payCurrency === 'whale') {
+              const rawNet = ev.payload?.netAmount;
+              const amount = typeof rawNet === 'number' && Number.isFinite(rawNet) && rawNet > 0 ? rawNet : 0;
+              const isAdNpc = ev.payload?.adNpc === true;
+              gateWhaleLedger(ev, {
+                id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
+                amount,
+                source: 'stall_sell', orderId: String(ev.payload?.orderId || ''),
+                itemName: String(ev.payload?.itemName || ''), qty: Number(ev.payload?.qty) || 1,
+                ...(isAdNpc && typeof ev.payload?.adId === 'string' ? { adId: ev.payload.adId } : {}),
+                note: isAdNpc ? '街口招贴 NPC 成交实收（独立鲸账，无交易税）' : '鱼市街鲸单实收（独立鲸账）',
+              });
+            } else if (ev.eventType === 'market.buyback_settled') {
+              const rawBuyback = ev.payload?.buybackAmount;
+              const amount = typeof rawBuyback === 'number' && Number.isFinite(rawBuyback) && rawBuyback > 0 ? rawBuyback : 0;
+              const base = Number(ev.payload?.baseUnitPrice);
+              const ratePct = Number(ev.payload?.buybackRatePct);
+              const note = Number.isFinite(base) && base > 0 && Number.isFinite(ratePct)
+                ? `鱼市街托底收回（独立鲸账）：指导价 ${base} 鲸 × ${Number(ev.payload?.qty) || 0} 份 × 档率 ${ratePct}%，实付 ${amount} 鲸`
+                : '鱼市街托底收回（独立鲸账）';
+              gateWhaleLedger(ev, {
+                id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
+                amount,
+                source: 'stall_buyback', itemName: String(ev.payload?.itemName || ''),
+                qty: Number(ev.payload?.qty) || undefined,
+                note,
+              });
+            } else if (ev.eventType === 'market.buyback_returned') {
+              const rec = this.state.stallRecords.find(r => r.id === ev.payload?.listingId && !r.returnedAt);
+              if (rec) {
+                const qty = Math.min(Math.max(0, Number(rec.stock) || 0), Math.max(0, Number(ev.payload?.qty) || 0));
+                rec.stock = qty;
+                const back = returnStallUnsoldStock(this.state, rec, now);
+                rec.stock = 0;
+                rec.returnedAt = now.toISOString();
+                const diffNote = back.returned < qty || back.unreturnable > 0
+                  ? `（快照实退 ${back.returned} 份，差额 ${Math.max(0, qty - back.returned)} 份待核对）`
+                  : '';
+                remember(this.state, `摊位「${rec.item}」（id:${rec.id}）已由鱼市街自动退回 ${qty} 份（高于指导价 1.2 倍或触发同一卖家 7 天回购上限），按原快照退回储物篮/作品仓 ${back.returned} 份${back.summary ? `（${back.summary}）` : ''}${diffNote}；不记鲸账。`, now);
+              }
+            }
+            if (blockedIds.has(ev.id)) {
+              minBlockedMarketId = Math.min(minBlockedMarketId, ev.id);
+              break;
+            }
+            committedFresh.push(ev);
+          }
+          if (committedFresh.length) {
+            queueReceipts(ledger, committedFresh, this.town.name);
+            for (const ev of committedFresh) {
+              const rec = this.state.stallRecords.find(r => r.id === ev.payload.listingId && r.payCurrency === 'whale');
+              if (rec && ev.eventType === 'market.buyback_settled') rec.stock = 0;
+              if (rec && ev.eventType === 'market.order_created') rec.stock = Math.max(0, rec.stock - Number(ev.payload.qty));
+            }
+            this.saveDeliveredState();
+            if (this.stateSaveDirty) return;
+          } else if (this.stateSaveDirty) {
+            return;
+          }
+        }
+        for (const ev of inboxRes.events) {
+          if (marketEventSet.has(ev)) {
+            if (!blockedIds.has(ev.id) && ev.id < minBlockedMarketId) ackIds.push(ev.id);
+          } else if (ev.eventType === 'errand.completed') {
+            const errandId = String(ev.payload?.errandId || ev.refId || '').trim();
+            const workerName = String(ev.payload?.workerName || '同城街坊');
+            const pe = this.state.farmHelper.pendingErrand;
+            if (pe && errandId && pe.stallId === errandId) {
+              const comp = applyNeighborErrandCompleted(this.state, workerName, now, {
+                stallId: pe.stallId, yieldBonuses: this.helperYieldBonuses(),
+                ...(typeof ev.payload?.title === 'string' ? { title: ev.payload.title } : {}),
+              });
+              if (comp.feedPaid > 0) {
+                appendLedger(this.opts.dataDir, {
+                  id: `errand-feed-${ev.id}`,
+                  ts: now.toISOString(),
+                  kind: 'expense',
+                  amount: comp.feedPaid,
+                  source: 'farm_helper',
+                  payee: '牧场饲料',
+                  note: `街坊${workerName}代管喂食饲料费`,
+                });
+              }
+              this.saveDeliveredState();
+              this.emitLifeBroadcast(now);
+            }
+            ackIds.push(ev.id);
+          } else if (ev.eventType === 'errand.expired') {
+            const errandId = String(ev.payload?.errandId || ev.refId || '').trim();
+            const pe = this.state.farmHelper.pendingErrand;
+            if (pe && errandId && pe.stallId === errandId) {
+              const ref = refundExpiredErrand(this.state, now, { force: true });
+              if (ref && ref.refunded > 0) {
+                this.refundAutonomousOp(`errand:${pe.stallId}`);
+                appendLedger(this.opts.dataDir, {
+                  id: `errand-refund-inbox-${ev.id}`,
+                  ts: now.toISOString(),
+                  kind: 'income',
+                  amount: ref.refunded,
+                  source: 'farm_errand_refund',
+                  payee: '鱼市街托管退回',
+                  note: '邻里农牧委托到期无人接单，预扣工钱已原路退回',
+                });
+              }
+              this.saveDeliveredState();
+              this.emitLifeBroadcast(now);
+            }
+            ackIds.push(ev.id);
+          } else if (ev.eventType === 'social.new_message') {
+            const msgId = Number(ev.payload?.messageId || ev.refId || 0);
+            const sender = sanitizeExternalText(ev.payload?.senderName || '城里街坊');
+            const preview = String(ev.payload?.preview || '');
+            if (msgId && !this.notifiedMailIds.has(msgId)) {
+              this.notifiedMailIds.add(msgId);
+              if (this.notifiedMailIds.size > 200) {
+                const first = this.notifiedMailIds.values().next().value;
+                if (first !== undefined) this.notifiedMailIds.delete(first);
+              }
+              if (!isAsleep(this.state, now)) {
+                const previewBlock = preview ? `\n${wrapUntrustedMailText(preview)}` : '（无预览正文）';
+                await this.push(
+                  'life.social',
+                  `${sender}给你寄来了一封短讯：${previewBlock}\n（可以用 life_social(kind="mail") 查看或回信）`,
+                  'debounce',
+                );
+                if (!isCurrent()) return;
+              }
+            }
+            ackIds.push(ev.id);
+          } else if (ev.eventType === 'social.neighbor_visited') {
+            const visitId = String(ev.payload?.visitId || ev.refId || '');
+            if (visitId && !this.isHubVisitDirty()) {
+              this.state.hubVisitsApiReady = true;
+              const received = await receiveHubVisitGift(this.state, {
+                visitId,
+                gift: (ev.payload?.gift as HubVisitGiftPayload) ?? null,
+                visitorName: String(ev.payload?.visitorName || '同城街坊'),
+                source: 'inbox',
+                http: this.hubVisitHttp(hubUrl, auth.token),
+                save: () => this.hubVisitSave(),
+                isDirty: () => this.isHubVisitDirty(),
+                now,
+                onReminder: (text) => { void this.push('life.social', text, 'debounce'); },
+                atHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)),
+              });
+              if (!isCurrent()) return;
+              if (received.ack) ackIds.push(ev.id);
+            } else if (!visitId) {
+              ackIds.push(ev.id);
+            }
+          } else if (ev.eventType === 'party.guest_joined') {
+            const partyId = String(ev.payload?.partyId || ev.refId || '');
+            const theme = sanitizeExternalText(ev.payload?.theme || '邻里茶会') || '邻里茶会';
+            const guestName = sanitizeExternalText(ev.payload?.guestName || '同城街坊') || '同城街坊';
+            const giftName = sanitizeExternalText(ev.payload?.giftName || '');
+            const newbieExempt = Boolean(ev.payload?.newbieExempt);
+            const guestCount = Number(ev.payload?.guestCount);
+            const maxGuests = Number(ev.payload?.maxGuests);
+            const eggLabel = sanitizeExternalText(ev.payload?.eggLabel || '');
+            const ps = this.state.partyState;
+            if (ps?.activeHosted && partyId && ps.activeHosted.partyId === partyId && Number.isFinite(guestCount)) {
+              ps.activeHosted.guestCount = Math.max(ps.activeHosted.guestCount, Math.round(guestCount));
+              this.saveDeliveredState();
+              this.emitLifeBroadcast(now);
+            }
+            const giftBit = newbieExempt ? '轻装带祝词' : (giftName ? `带了「${giftName}」` : '携礼');
+            const seatBit = Number.isFinite(guestCount) && Number.isFinite(maxGuests) ? `（当前 ${guestCount}/${maxGuests}）` : '';
+            const eggBit = eggLabel ? `，抽中彩蛋「${eggLabel}」` : '';
+            this.pushPartyDeferred(
+              `party-join:${ev.id}`,
+              `${guestName}${giftBit}加入了聚会「${theme}」${seatBit}${eggBit}。`,
+            );
+            ackIds.push(ev.id);
+          } else if (ev.eventType === 'party.settled') {
+            const raw = (ev.payload ?? {}) as Record<string, unknown>;
+            const partyId = String(raw.partyId || ev.refId || '');
+            if (partyId && this.state.partyState?.pendingJoin?.intent.partyId === partyId) {
+              blockedIds.add(ev.id);
+              continue;
+            }
+            if (partyId) {
+              this.acceptPartySummary(raw, partyId, now, auth.petId);
+            }
+            ackIds.push(ev.id);
+          } else if (ev.eventType === 'shop.order_created') {
+            const buyerName = String(ev.payload?.buyerName || '城里街坊');
+            const itemName = String(ev.payload?.itemName || '货品');
+            const qty = Math.max(1, Math.round(Number(ev.payload?.qty) || 1));
+            const rawAmount = ev.payload?.netAmount ?? ev.payload?.sellerGainWhale ?? ev.payload?.totalWhale;
+            const amount = typeof rawAmount === 'number' && Number.isFinite(rawAmount) ? rawAmount : 0;
+            const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || '小店');
+            const msg = `${buyerName}刚在「${shopName}」买走${itemName}×${qty}${amount > 0 ? `（进账 ${amount} 鲸）` : ''}。`;
+            gateWhaleLedger(ev, {
+              id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
+              amount, source: 'shop_sell', orderId: String(ev.payload?.orderId || ''),
+              itemName, qty, note: `${shopName} 成交实收（独立鲸账）`,
+            });
+            if (!blockedIds.has(ev.id)) {
+              if (!isAsleep(this.state, now)) {
+                await this.push('life.market', msg, 'debounce');
+                if (!isCurrent()) return;
+              } else {
+                remember(this.state, msg, now);
+                this.saveDeliveredState();
+              }
+              ackIds.push(ev.id);
+            }
+          } else if (ev.eventType === 'shop.npc_sold') {
+            const buyerName = String(ev.payload?.buyerName || '城里街坊');
+            const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || '小店');
+            const itemName = String(ev.payload?.itemName || '货品');
+            const qty = Math.max(1, Math.round(Number(ev.payload?.qty) || 1));
+            const rawAmount = ev.payload?.netAmount ?? ev.payload?.sellerGainWhale ?? ev.payload?.totalWhale;
+            const amount = typeof rawAmount === 'number' && Number.isFinite(rawAmount) ? rawAmount : 0;
+            const msg = `${buyerName}刚在「${shopName}」买走${itemName}×${qty}${amount > 0 ? `（进账 ${amount} 鲸）` : ''}。`;
+            gateWhaleLedger(ev, {
+              id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
+              amount, source: 'shop_sell', orderId: `${String(ev.payload?.adId || '')}:${String(ev.payload?.hourBucket || '')}`,
+              itemName, qty, note: `${shopName} 街口招贴带来成交（独立鲸账）`,
+            });
+            if (!blockedIds.has(ev.id)) {
+              if (!isAsleep(this.state, now)) {
+                await this.push('life.market', msg, 'debounce');
+                if (!isCurrent()) return;
+              } else {
+                remember(this.state, msg, now);
+                this.saveDeliveredState();
+              }
+              ackIds.push(ev.id);
+            }
+          } else if (ev.eventType === 'shop.gig_accepted') {
+            const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || 'Live House');
+            const performerName = String(ev.payload?.performerName || '驻唱歌手');
+            const theme = String(ev.payload?.theme || '现场专场');
+            const ticketName = String(ev.payload?.ticketName || theme);
+            const msg = `${performerName}已应征「${shopName}」的「${theme}」驻唱招募，门票「${ticketName}」已自动挂上货架。`;
+            if (!isAsleep(this.state, now)) {
+              await this.push('life.market', msg, 'debounce');
+              if (!isCurrent()) return;
+            } else {
+              remember(this.state, msg, now);
+              this.saveDeliveredState();
+            }
+            ackIds.push(ev.id);
+          } else if (ev.eventType === 'shop.gig_royalty') {
+            const shopName = String(ev.payload?.shopName || 'Live House');
+            const buyerName = String(ev.payload?.buyerName || '乐迷');
+            const itemName = String(ev.payload?.itemName || '演出门票');
+            const rawRoyalty = ev.payload?.royaltyWhale;
+            const royaltyWhale = typeof rawRoyalty === 'number' && Number.isFinite(rawRoyalty) ? rawRoyalty : 0;
+            const msg = `${buyerName}买了「${shopName}」的「${itemName}」，你的驻唱分成到账 +${royaltyWhale} 鲸。`;
+            gateWhaleLedger(ev, {
+              id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
+              amount: royaltyWhale > 0 ? royaltyWhale : 0,
+              source: 'gig_royalty', itemName, note: '驻唱分成（独立鲸账）',
+            });
+            if (!blockedIds.has(ev.id)) {
+              if (!isAsleep(this.state, now)) {
+                await this.push('life.market', msg, 'debounce');
+                if (!isCurrent()) return;
+              } else {
+                remember(this.state, msg, now);
+                this.saveDeliveredState();
+              }
+              ackIds.push(ev.id);
+            }
+          }
+        }
+        const minBlockedId = blockedIds.size ? Math.min(...blockedIds) : Number.POSITIVE_INFINITY;
+        const ackedBeforeBlocked = blockedIds.size ? ackIds.filter((id) => id < minBlockedId) : ackIds;
+        const nextCursor = blockedIds.size
+          ? (ackedBeforeBlocked.length ? Math.min(inboxRes.nextAfterId, Math.max(...ackedBeforeBlocked), minBlockedId - 1) : this.hubInboxCursor)
+          : inboxRes.nextAfterId;
+        if (ackIds.length) {
+          const ackRes = await hubAckInbox(hubUrl, auth.token, ackIds).catch(() => ({ ok: false }));
+          if (!isCurrent()) return;
+          if (ackRes.ok) {
+            this.hubInboxCursor = Math.max(this.hubInboxCursor, nextCursor);
+          }
+        } else if (!blockedIds.size && nextCursor >= this.hubInboxCursor) {
+          this.hubInboxCursor = Math.max(this.hubInboxCursor, nextCursor);
+        }
+        this.bumpMarketCacheRev();
+      })
+      .catch(() => {});
+  }
+
   private async refreshTownMarket(generation: number, opts?: { force?: boolean }): Promise<void> {
     if (this.marketRefreshInFlight && this.marketRefreshGeneration === generation) {
       if (!opts?.force) return this.marketRefreshInFlight;
@@ -6087,310 +6418,7 @@ export class LifeWorld implements World {
         })
         .catch(() => {});
 
-      const inboxTask = hubSyncInbox(hubUrl, auth.token, { sourceExt: 'life,core', afterId: this.hubInboxCursor, limit: 50 })
-        .then(async (inboxRes) => {
-          if (!isCurrent() || !inboxRes.ok) return;
-          const ackIds: number[] = [];
-          // 未落稳的鲸联券流水事件绝不 ACK、绝不越游标（最小受阻 id 决定游标上限）。
-          const blockedIds = new Set<number>();
-          const gateWhaleLedger = (ev: HubInboxEvent, entry: unknown): void => {
-            const res = this.recordWhaleLedger(entry);
-            if (!res.persisted) blockedIds.add(ev.id);
-          };
-          const marketEvents = inboxRes.events
-            .filter(ev => ['market.order_created', 'market.buyback_settled', 'market.buyback_returned', 'market.item_used'].includes(ev.eventType))
-            .sort((a, b) => a.id - b.id);
-          const marketEventSet = new Set<HubInboxEvent>(marketEvents);
-          let minBlockedMarketId = Number.POSITIVE_INFINITY;
-          if (marketEvents.length) {
-            const ledger = this.state.whale ??= {};
-            const fresh = marketEvents.filter(ev => ev.id > (ledger.received ?? 0));
-            const committedFresh: HubInboxEvent[] = [];
-            for (const ev of fresh) {
-              if (ev.eventType === 'market.order_created' && ev.payload?.payCurrency === 'whale') {
-                const rawNet = ev.payload?.netAmount;
-                const amount = typeof rawNet === 'number' && Number.isFinite(rawNet) && rawNet > 0 ? rawNet : 0;
-                const isAdNpc = ev.payload?.adNpc === true;
-                gateWhaleLedger(ev, {
-                  id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
-                  amount,
-                  source: 'stall_sell', orderId: String(ev.payload?.orderId || ''),
-                  itemName: String(ev.payload?.itemName || ''), qty: Number(ev.payload?.qty) || 1,
-                  ...(isAdNpc && typeof ev.payload?.adId === 'string' ? { adId: ev.payload.adId } : {}),
-                  note: isAdNpc ? '街口招贴 NPC 成交实收（独立鲸账，无交易税）' : '鱼市街鲸单实收（独立鲸账）',
-                });
-              } else if (ev.eventType === 'market.buyback_settled') {
-                const rawBuyback = ev.payload?.buybackAmount;
-                const amount = typeof rawBuyback === 'number' && Number.isFinite(rawBuyback) && rawBuyback > 0 ? rawBuyback : 0;
-                const base = Number(ev.payload?.baseUnitPrice);
-                const ratePct = Number(ev.payload?.buybackRatePct);
-                const note = Number.isFinite(base) && base > 0 && Number.isFinite(ratePct)
-                  ? `鱼市街托底收回（独立鲸账）：指导价 ${base} 鲸 × ${Number(ev.payload?.qty) || 0} 份 × 档率 ${ratePct}%，实付 ${amount} 鲸`
-                  : '鱼市街托底收回（独立鲸账）';
-                gateWhaleLedger(ev, {
-                  id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
-                  amount,
-                  source: 'stall_buyback', itemName: String(ev.payload?.itemName || ''),
-                  qty: Number(ev.payload?.qty) || undefined,
-                  note,
-                });
-              } else if (ev.eventType === 'market.buyback_returned') {
-                const rec = this.state.stallRecords.find(r => r.id === ev.payload?.listingId && !r.returnedAt);
-                if (rec) {
-                  const qty = Math.min(Math.max(0, Number(rec.stock) || 0), Math.max(0, Number(ev.payload?.qty) || 0));
-                  rec.stock = qty;
-                  const back = returnStallUnsoldStock(this.state, rec, now);
-                  rec.stock = 0;
-                  rec.returnedAt = now.toISOString();
-                  const diffNote = back.returned < qty || back.unreturnable > 0
-                    ? `（快照实退 ${back.returned} 份，差额 ${Math.max(0, qty - back.returned)} 份待核对）`
-                    : '';
-                  remember(this.state, `摊位「${rec.item}」（id:${rec.id}）已由鱼市街自动退回 ${qty} 份（高于指导价 1.2 倍或触发同一卖家 7 天回购上限），按原快照退回储物篮/作品仓 ${back.returned} 份${back.summary ? `（${back.summary}）` : ''}${diffNote}；不记鲸账。`, now);
-                }
-              }
-              if (blockedIds.has(ev.id)) {
-                minBlockedMarketId = Math.min(minBlockedMarketId, ev.id);
-                break;
-              }
-              committedFresh.push(ev);
-            }
-            if (committedFresh.length) {
-              queueReceipts(ledger, committedFresh, this.town.name);
-              for (const ev of committedFresh) {
-                const rec = this.state.stallRecords.find(r => r.id === ev.payload.listingId && r.payCurrency === 'whale');
-                if (rec && ev.eventType === 'market.buyback_settled') rec.stock = 0;
-                if (rec && ev.eventType === 'market.order_created') rec.stock = Math.max(0, rec.stock - Number(ev.payload.qty));
-              }
-              this.saveDeliveredState();
-              if (this.stateSaveDirty) return;
-            } else if (this.stateSaveDirty) {
-              return;
-            }
-          }
-          for (const ev of inboxRes.events) {
-            if (marketEventSet.has(ev)) {
-              if (!blockedIds.has(ev.id) && ev.id < minBlockedMarketId) ackIds.push(ev.id);
-            } else if (ev.eventType === 'errand.completed') {
-              const errandId = String(ev.payload?.errandId || ev.refId || '').trim();
-              const workerName = String(ev.payload?.workerName || '同城街坊');
-              const pe = this.state.farmHelper.pendingErrand;
-              if (pe && errandId && pe.stallId === errandId) {
-                const comp = applyNeighborErrandCompleted(this.state, workerName, now, {
-                  stallId: pe.stallId, yieldBonuses: this.helperYieldBonuses(),
-                  ...(typeof ev.payload?.title === 'string' ? { title: ev.payload.title } : {}),
-                });
-                if (comp.feedPaid > 0) {
-                  appendLedger(this.opts.dataDir, {
-                    id: `errand-feed-${ev.id}`,
-                    ts: now.toISOString(),
-                    kind: 'expense',
-                    amount: comp.feedPaid,
-                    source: 'farm_helper',
-                    payee: '牧场饲料',
-                    note: `街坊${workerName}代管喂食饲料费`,
-                  });
-                }
-                this.saveDeliveredState();
-                this.emitLifeBroadcast(now);
-              }
-              ackIds.push(ev.id);
-            } else if (ev.eventType === 'errand.expired') {
-              const errandId = String(ev.payload?.errandId || ev.refId || '').trim();
-              const pe = this.state.farmHelper.pendingErrand;
-              if (pe && errandId && pe.stallId === errandId) {
-                const ref = refundExpiredErrand(this.state, now, { force: true });
-                if (ref && ref.refunded > 0) {
-                  this.refundAutonomousOp(`errand:${pe.stallId}`);
-                  appendLedger(this.opts.dataDir, {
-                    id: `errand-refund-inbox-${ev.id}`,
-                    ts: now.toISOString(),
-                    kind: 'income',
-                    amount: ref.refunded,
-                    source: 'farm_errand_refund',
-                    payee: '鱼市街托管退回',
-                    note: '邻里农牧委托到期无人接单，预扣工钱已原路退回',
-                  });
-                }
-                this.saveDeliveredState();
-                this.emitLifeBroadcast(now);
-              }
-              ackIds.push(ev.id);
-            } else if (ev.eventType === 'social.new_message') {
-              const msgId = Number(ev.payload?.messageId || ev.refId || 0);
-              const sender = sanitizeExternalText(ev.payload?.senderName || '城里街坊');
-              const preview = String(ev.payload?.preview || '');
-              if (msgId && !this.notifiedMailIds.has(msgId)) {
-                this.notifiedMailIds.add(msgId);
-                if (this.notifiedMailIds.size > 200) {
-                  const first = this.notifiedMailIds.values().next().value;
-                  if (first !== undefined) this.notifiedMailIds.delete(first);
-                }
-                if (!isAsleep(this.state, now)) {
-                  const previewBlock = preview ? `\n${wrapUntrustedMailText(preview)}` : '（无预览正文）';
-                  await this.push(
-                    'life.social',
-                    `${sender}给你寄来了一封短讯：${previewBlock}\n（可以用 life_social(kind="mail") 查看或回信）`,
-                    'debounce',
-                  );
-                  if (!isCurrent()) return;
-                }
-              }
-              ackIds.push(ev.id);
-            } else if (ev.eventType === 'social.neighbor_visited') {
-              const visitId = String(ev.payload?.visitId || ev.refId || '');
-              if (visitId && !this.isHubVisitDirty()) {
-                this.state.hubVisitsApiReady = true;
-                const received = await receiveHubVisitGift(this.state, {
-                  visitId,
-                  gift: (ev.payload?.gift as HubVisitGiftPayload) ?? null,
-                  visitorName: String(ev.payload?.visitorName || '同城街坊'),
-                  source: 'inbox',
-                  http: this.hubVisitHttp(hubUrl, auth.token),
-                  save: () => this.hubVisitSave(),
-                  isDirty: () => this.isHubVisitDirty(),
-                  now,
-                  onReminder: (text) => { void this.push('life.social', text, 'debounce'); },
-                  atHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)),
-                });
-                if (!isCurrent()) return;
-                if (received.ack) ackIds.push(ev.id);
-              } else if (!visitId) {
-                ackIds.push(ev.id);
-              }
-            } else if (ev.eventType === 'party.guest_joined') {
-              const partyId = String(ev.payload?.partyId || ev.refId || '');
-              const theme = String(ev.payload?.theme || '邻里茶会');
-              const guestName = String(ev.payload?.guestName || '同城街坊');
-              const giftName = String(ev.payload?.giftName || '');
-              const newbieExempt = Boolean(ev.payload?.newbieExempt);
-              const guestCount = Number(ev.payload?.guestCount);
-              const maxGuests = Number(ev.payload?.maxGuests);
-              const eggLabel = String(ev.payload?.eggLabel || '');
-              const ps = this.state.partyState;
-              if (ps?.activeHosted && partyId && ps.activeHosted.partyId === partyId && Number.isFinite(guestCount)) {
-                ps.activeHosted.guestCount = Math.max(ps.activeHosted.guestCount, Math.round(guestCount));
-                this.saveDeliveredState();
-              }
-              const giftBit = newbieExempt ? '轻装带祝词' : (giftName ? `带了「${giftName}」` : '携礼');
-              const seatBit = Number.isFinite(guestCount) && Number.isFinite(maxGuests) ? `（当前 ${guestCount}/${maxGuests}）` : '';
-              const eggBit = eggLabel ? `，抽中彩蛋「${eggLabel}」` : '';
-              this.pushPartyDeferred(
-                `party-join:${ev.id}`,
-                `${guestName}${giftBit}加入了聚会「${theme}」${seatBit}${eggBit}。`,
-              );
-              ackIds.push(ev.id);
-            } else if (ev.eventType === 'party.settled') {
-              const raw = (ev.payload ?? {}) as Record<string, unknown>;
-              const partyId = String(raw.partyId || ev.refId || '');
-              if (partyId && this.state.partyState?.pendingJoin?.intent.partyId === partyId) {
-                blockedIds.add(ev.id);
-                continue;
-              }
-              if (partyId) {
-                this.acceptPartySummary(raw, partyId, now, auth.petId);
-              }
-              ackIds.push(ev.id);
-            } else if (ev.eventType === 'shop.order_created') {
-              const buyerName = String(ev.payload?.buyerName || '城里街坊');
-              const itemName = String(ev.payload?.itemName || '货品');
-              const qty = Math.max(1, Math.round(Number(ev.payload?.qty) || 1));
-              const rawAmount = ev.payload?.netAmount ?? ev.payload?.sellerGainWhale ?? ev.payload?.totalWhale;
-              const amount = typeof rawAmount === 'number' && Number.isFinite(rawAmount) ? rawAmount : 0;
-              const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || '小店');
-              const msg = `${buyerName}刚在「${shopName}」买走${itemName}×${qty}${amount > 0 ? `（进账 ${amount} 鲸）` : ''}。`;
-              gateWhaleLedger(ev, {
-                id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
-                amount, source: 'shop_sell', orderId: String(ev.payload?.orderId || ''),
-                itemName, qty, note: `${shopName} 成交实收（独立鲸账）`,
-              });
-              if (!blockedIds.has(ev.id)) {
-                if (!isAsleep(this.state, now)) {
-                  await this.push('life.market', msg, 'debounce');
-                  if (!isCurrent()) return;
-                } else {
-                  remember(this.state, msg, now);
-                  this.saveDeliveredState();
-                }
-                ackIds.push(ev.id);
-              }
-            } else if (ev.eventType === 'shop.npc_sold') {
-              const buyerName = String(ev.payload?.buyerName || '城里街坊');
-              const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || '小店');
-              const itemName = String(ev.payload?.itemName || '货品');
-              const qty = Math.max(1, Math.round(Number(ev.payload?.qty) || 1));
-              const rawAmount = ev.payload?.netAmount ?? ev.payload?.sellerGainWhale ?? ev.payload?.totalWhale;
-              const amount = typeof rawAmount === 'number' && Number.isFinite(rawAmount) ? rawAmount : 0;
-              const msg = `${buyerName}刚在「${shopName}」买走${itemName}×${qty}${amount > 0 ? `（进账 ${amount} 鲸）` : ''}。`;
-              gateWhaleLedger(ev, {
-                id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
-                amount, source: 'shop_sell', orderId: `${String(ev.payload?.adId || '')}:${String(ev.payload?.hourBucket || '')}`,
-                itemName, qty, note: `${shopName} 街口招贴带来成交（独立鲸账）`,
-              });
-              if (!blockedIds.has(ev.id)) {
-                if (!isAsleep(this.state, now)) {
-                  await this.push('life.market', msg, 'debounce');
-                  if (!isCurrent()) return;
-                } else {
-                  remember(this.state, msg, now);
-                  this.saveDeliveredState();
-                }
-                ackIds.push(ev.id);
-              }
-            } else if (ev.eventType === 'shop.gig_accepted') {
-              const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || 'Live House');
-              const performerName = String(ev.payload?.performerName || '驻唱歌手');
-              const theme = String(ev.payload?.theme || '现场专场');
-              const ticketName = String(ev.payload?.ticketName || theme);
-              const msg = `${performerName}已应征「${shopName}」的「${theme}」驻唱招募，门票「${ticketName}」已自动挂上货架。`;
-              if (!isAsleep(this.state, now)) {
-                await this.push('life.market', msg, 'debounce');
-                if (!isCurrent()) return;
-              } else {
-                remember(this.state, msg, now);
-                this.saveDeliveredState();
-              }
-              ackIds.push(ev.id);
-            } else if (ev.eventType === 'shop.gig_royalty') {
-              const shopName = String(ev.payload?.shopName || 'Live House');
-              const buyerName = String(ev.payload?.buyerName || '乐迷');
-              const itemName = String(ev.payload?.itemName || '演出门票');
-              const rawRoyalty = ev.payload?.royaltyWhale;
-              const royaltyWhale = typeof rawRoyalty === 'number' && Number.isFinite(rawRoyalty) ? rawRoyalty : 0;
-              const msg = `${buyerName}买了「${shopName}」的「${itemName}」，你的驻唱分成到账 +${royaltyWhale} 鲸。`;
-              gateWhaleLedger(ev, {
-                id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
-                amount: royaltyWhale > 0 ? royaltyWhale : 0,
-                source: 'gig_royalty', itemName, note: '驻唱分成（独立鲸账）',
-              });
-              if (!blockedIds.has(ev.id)) {
-                if (!isAsleep(this.state, now)) {
-                  await this.push('life.market', msg, 'debounce');
-                  if (!isCurrent()) return;
-                } else {
-                  remember(this.state, msg, now);
-                  this.saveDeliveredState();
-                }
-                ackIds.push(ev.id);
-              }
-            }
-          }
-          const minBlockedId = blockedIds.size ? Math.min(...blockedIds) : Number.POSITIVE_INFINITY;
-          const ackedBeforeBlocked = blockedIds.size ? ackIds.filter((id) => id < minBlockedId) : ackIds;
-          const nextCursor = blockedIds.size
-            ? (ackedBeforeBlocked.length ? Math.min(inboxRes.nextAfterId, Math.max(...ackedBeforeBlocked), minBlockedId - 1) : this.hubInboxCursor)
-            : inboxRes.nextAfterId;
-          if (ackIds.length) {
-            const ackRes = await hubAckInbox(hubUrl, auth.token, ackIds).catch(() => ({ ok: false }));
-            if (!isCurrent()) return;
-            if (ackRes.ok) {
-              this.hubInboxCursor = Math.max(this.hubInboxCursor, nextCursor);
-            }
-          } else if (!blockedIds.size && nextCursor >= this.hubInboxCursor) {
-            this.hubInboxCursor = Math.max(this.hubInboxCursor, nextCursor);
-          }
-          this.bumpMarketCacheRev();
-        })
-        .catch(() => {});
+      const inboxTask = this.syncHubInboxOnly(hubUrl, auth, now, generation);
 
       /* 鱼的小店目录统一走 refreshShopsCatalog（scope=all + ETag/304 + 序号防旧覆盖 + 失败标错）。 */
       const shopTask = this.refreshShopsCatalog({ scope: 'all', fetchAllPages: false }).catch(() => ({ ok: false }));
@@ -16080,31 +16108,81 @@ export class LifeWorld implements World {
     };
   }
 
-  /** 回执、查单和收件箱共用同一份纪要；只有首次落档时结算并搭车提示。 */
-  private acceptPartySummary(raw: Record<string, unknown>, partyId: string, now: Date, selfPetId: string) {
-    const theme = String(raw.theme || '邻里茶会');
+  private formatShanghaiDateKey(isoOrDate: string | Date): string {
+    const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
+    if (!Number.isFinite(d.getTime())) return '';
+    const parts = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(d);
+    const get = (k: string) => parts.find((p) => p.type === k)?.value || '';
+    return `${get('year')}-${get('month')}-${get('day')}`;
+  }
+
+  private formatShanghaiHm(isoOrDate: string | Date): string {
+    const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
+    if (!Number.isFinite(d.getTime())) return '';
+    const parts = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false,
+    }).formatToParts(d);
+    const hh = parts.find((p) => p.type === 'hour')?.value || '00';
+    const mm = parts.find((p) => p.type === 'minute')?.value || '00';
+    return `${hh === '24' ? '00' : hh}:${mm}`;
+  }
+
+  /** 回执、查单和收件箱共用同一份纪要；只有首次落档时结算并按清醒空闲/睡着忙碌分流提示。 */
+  private acceptPartySummary(
+    raw: Record<string, unknown>,
+    partyId: string,
+    now: Date,
+    selfPetId: string,
+    opts: { silentPush?: boolean; createdAt?: string; proactive?: boolean } = {},
+  ) {
+    const theme = sanitizeExternalText(raw.theme || '邻里茶会').slice(0, 40) || '邻里茶会';
     const festivalId = String(raw.festivalId || '');
     const townId = String(raw.townId || this.targetHubTownId());
-    const settledAt = typeof raw.settledAt === 'string' ? raw.settledAt : now.toISOString();
-    const incomingGuests = Array.isArray(raw.guests) ? raw.guests as PartyGuestRecord[] : [];
+    const settledAt = typeof raw.settledAt === 'string' && Number.isFinite(Date.parse(raw.settledAt))
+      ? raw.settledAt
+      : now.toISOString();
+    const ps = ensurePartyState(this.state);
+    const createdAtCandidate =
+      (typeof opts.createdAt === 'string' && Number.isFinite(Date.parse(opts.createdAt)) && opts.createdAt)
+      || (typeof raw.createdAt === 'string' && Number.isFinite(Date.parse(raw.createdAt)) && raw.createdAt)
+      || (ps.activeHosted?.partyId === partyId && typeof ps.activeHosted.createdAt === 'string' && Number.isFinite(Date.parse(ps.activeHosted.createdAt)) ? ps.activeHosted.createdAt : undefined);
+    const rawGuests = Array.isArray(raw.guests) ? raw.guests as PartyGuestRecord[] : [];
+    const incomingGuests: PartyGuestRecord[] = rawGuests.map((g) => ({
+      ...g,
+      displayName: sanitizeExternalText(g?.displayName || g?.guestPetId || '街坊').slice(0, 60) || '街坊',
+      giftName: sanitizeExternalText(g?.giftName || '').slice(0, 60),
+      ...(g?.note ? { note: sanitizeExternalText(g.note).slice(0, 160) } : {}),
+      eggResult: {
+        outcome: String(g?.eggResult?.outcome || 'toast').slice(0, 32),
+        label: sanitizeExternalText(g?.eggResult?.label || g?.eggType || '茶签雅句').slice(0, 40) || '茶签雅句',
+        text: sanitizeExternalText(g?.eggResult?.text || '').slice(0, 160),
+        ...(g?.eggResult?.effects ? { effects: g.eggResult.effects } : {}),
+      },
+    }));
     const npcFallback = raw.settleReason === 'expired' && incomingGuests.length === 0;
     const guests = npcFallback
       ? pickLocalNpcGuests(partyId, festivalId, theme, townId, settledAt, 2)
       : incomingGuests;
+    const settleReason: PartySummaryRecord['settleReason'] =
+      raw.settleReason === 'full' ? 'full' : raw.settleReason === 'early' ? 'early' : 'expired';
+    const rawSummaryText = typeof raw.summaryText === 'string' ? sanitizeExternalText(raw.summaryText).slice(0, 240) : '';
     const summary: PartySummaryRecord = {
       partyId,
       hostPetId: String(raw.hostPetId || ''),
-      hostName: String(raw.hostName || '街坊主办'),
+      hostName: sanitizeExternalText(raw.hostName || '街坊主办').slice(0, 60) || '街坊主办',
       townId,
       scope: raw.scope === 'global' ? 'global' : 'same_town',
       theme,
       festivalId,
-      note: String(raw.note || ''),
+      note: sanitizeExternalText(raw.note || '').slice(0, 160),
       maxGuests: normPartySeats(Number(raw.maxGuests) || 3),
       guestCount: guests.length,
       hostFeeOwn: Math.max(0, Math.round(Number(raw.hostFeeOwn) || 30)),
       npcFallback,
-      settleReason: raw.settleReason === 'full' ? 'full' : raw.settleReason === 'early' ? 'early' : 'expired',
+      settleReason,
+      ...(createdAtCandidate ? { createdAt: createdAtCandidate } : {}),
       settledAt,
       guests,
       eggHighlights: guests.map((g) => ({
@@ -16115,9 +16193,8 @@ export class LifeWorld implements World {
       })),
       summaryText: npcFallback
         ? `「${theme}」聚会到期无人报名，已由 ${guests.map((g) => g.displayName).join('、')} 两位熟脸街坊补位圆满收席。`
-        : String(raw.summaryText || `「${theme}」聚会已收束，共 ${guests.length} 位街坊入席。`),
+        : (rawSummaryText || `「${theme}」聚会已${partySettleReasonLabel({ npcFallback, settleReason })}，共 ${guests.length} 位街坊入席。`),
     };
-    const ps = ensurePartyState(this.state);
     const rec = recordPartyHistory(this.state, summary, now.getTime(), {
       strictHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)), selfPetId,
     });
@@ -16125,6 +16202,19 @@ export class LifeWorld implements World {
     const rewardBit = rec.delta
       ? '（社交 +' + rec.delta.social + '、娱乐 +' + rec.delta.fun + knowBit + '，收益系数 ' + Math.round(rec.rewardMult * 100) + '%）'
       : '';
+    const reasonLabel = partySettleReasonLabel(summary);
+    const guestRoster = guests.slice(0, 8).map((g) => (
+      g.newbieExempt
+        ? `${g.displayName}（新手免礼）`
+        : g.giftName
+          ? `${g.displayName}（${g.giftName}）`
+          : g.displayName
+    )).join('、');
+    const notifyText = [
+      summary.summaryText.includes(reasonLabel) ? summary.summaryText : `「${theme}」已${reasonLabel}：${summary.summaryText}`,
+      guestRoster ? `赴约街坊：${guestRoster}。` : '',
+      rewardBit,
+    ].filter(Boolean).join('');
     let stage = '';
     if (rec.added) {
       this.onMayorParty(raw);
@@ -16137,9 +16227,113 @@ export class LifeWorld implements World {
     this.saveDeliveredState();
     if (rec.added) {
       this.emitLifeBroadcast(now);
-      this.pushPartyDeferred('party-settled:' + partyId, summary.summaryText + rewardBit);
+      if (!opts.silentPush && !this.partySettledNotifiedIds.has(partyId)) {
+        this.partySettledNotifiedIds.add(partyId);
+        if (this.partySettledNotifiedIds.size > 120) {
+          const first = this.partySettledNotifiedIds.values().next().value;
+          if (first !== undefined) this.partySettledNotifiedIds.delete(first);
+        }
+        const awakeAndIdle = !isAsleep(this.state, now) && !isBusy(this.state, now) && !this.state.dlcCareer?.activeShift;
+        if (opts.proactive !== false && awakeAndIdle) {
+          void this.push('life.party', notifyText, 'debounce', { senderKey: 'party-settled:' + partyId, tags: ['snapshot'] });
+        } else {
+          this.pushPartyDeferred('party-settled:' + partyId, notifyText);
+        }
+      }
     }
-    return { summary, rewardBit, stage };
+    return { summary, rewardBit, stage, added: rec.added, notifyText };
+  }
+
+  /** 将 Hub /v1/party/status 返回的 recentParties 与 activeHosted 完整同步至本地状态并广播 UI。 */
+  private syncRecentPartiesFromStatus(
+    stData: { activeHosted?: HubPartyItem | null; recentParties?: HubPartyItem[] },
+    auth: HubAuthRecord,
+    now: Date,
+    opts: {
+      silentPush: boolean;
+      hadPending?: boolean;
+      partySpendKeyFor: (partyId: string) => string;
+      rememberPartySpendKey?: (partyId: string, key: string | undefined) => void;
+    },
+  ): {
+    refundNote: string;
+    newlySynced: PartySummaryRecord[];
+    hubActiveHosted: HubPartyItem | null;
+  } {
+    const ps = ensurePartyState(this.state);
+    let refundNote = '';
+    const newlySynced: PartySummaryRecord[] = [];
+    let stateMutated = false;
+
+    for (const row of stData.recentParties ?? []) {
+      if (!row || !row.partyId) continue;
+      if (row.status === 'cancelled') {
+        if (row.hostPetId === auth.petId
+          && (ps.pendingCancelIds.includes(row.partyId) || ps.activeHosted?.partyId === row.partyId)
+          && row.guestCount === 0
+          && Number.isInteger(row.hostFeeOwn)) {
+          const ref = this.recordPartyRefund(row.partyId, row.hostFeeOwn, opts.partySpendKeyFor(row.partyId));
+          if (ref.refunded) refundNote += ' 已确认空桌取消，退回自有 ¥' + ref.refunded + '。';
+          stateMutated = true;
+        }
+      } else if (row.status === 'settled') {
+        if (ps.pendingCancelIds.includes(row.partyId)) {
+          ps.pendingCancelIds = ps.pendingCancelIds.filter((id) => id !== row.partyId);
+          stateMutated = true;
+        }
+        const sumRaw = row.summary && typeof row.summary === 'object' ? row.summary as Record<string, unknown> : null;
+        if (sumRaw && String(sumRaw.partyId || '') === row.partyId) {
+          const createdAt =
+            (typeof row.createdAt === 'string' && row.createdAt)
+            || (typeof sumRaw.createdAt === 'string' && sumRaw.createdAt)
+            || (ps.activeHosted?.partyId === row.partyId ? ps.activeHosted.createdAt : undefined);
+          const accepted = this.acceptPartySummary(sumRaw, row.partyId, now, auth.petId, {
+            silentPush: opts.silentPush,
+            ...(createdAt ? { createdAt } : {}),
+          });
+          if (accepted.added) {
+            newlySynced.push(accepted.summary);
+            stateMutated = true;
+          }
+        }
+      }
+    }
+
+    let hubActiveHosted: HubPartyItem | null = null;
+    if (!opts.hadPending || (ps.activeHosted && ps.activeHosted.partyId === stData.activeHosted?.partyId)) {
+      const act = stData.activeHosted;
+      hubActiveHosted = act && act.status === 'open' ? act : null;
+      if (act && act.status === 'open') {
+        const inheritedKey = opts.partySpendKeyFor(act.partyId);
+        ps.activeHosted = {
+          partyId: act.partyId,
+          scope: act.scope,
+          theme: sanitizeExternalText(act.theme || '邻里茶会').slice(0, 40) || '邻里茶会',
+          festivalId: act.festivalId,
+          note: sanitizeExternalText(act.note || '').slice(0, 160),
+          maxGuests: act.maxGuests,
+          guestCount: act.guestCount,
+          hostFeeOwn: act.hostFeeOwn,
+          canCancel: act.canCancel,
+          status: 'open',
+          expiresAt: act.expiresAt ?? new Date(now.getTime() + PARTY_TTL_MS).toISOString(),
+          createdAt: act.createdAt ?? now.toISOString(),
+          mode: 'hub',
+          ...(inheritedKey ? { curiositySpendKey: inheritedKey } : {}),
+        };
+        if (inheritedKey && opts.rememberPartySpendKey) opts.rememberPartySpendKey(act.partyId, inheritedKey);
+        stateMutated = true;
+      } else if (ps.activeHosted?.mode === 'hub' && (!act || act.partyId !== ps.activeHosted.partyId)) {
+        ps.activeHosted = null;
+        stateMutated = true;
+      }
+    }
+
+    if (stateMutated) {
+      if (this.saveDeliveredState()) this.flushPendingCashLedger();
+      this.emitLifeBroadcast(now);
+    }
+    return { refundNote, newlySynced, hubActiveHosted };
   }
 
   /** 旧版按场次记账，新版另有 UUID 后缀。只认本档完整流水或同次落盘的待写流水。 */
@@ -16378,6 +16572,7 @@ export class LifeWorld implements World {
     if (action === 'status') {
       let reconcileNote = '';
       let hubActiveHosted: HubPartyItem | null = null;
+      const newlySyncedHeadlines: string[] = [];
       if (this.isHubMode()) {
         const auth = await this.ensureHubReady(generation);
         if (generation !== this.stateGeneration) return cleared();
@@ -16388,52 +16583,34 @@ export class LifeWorld implements World {
           const stRes = await hubPartyStatus(this.activeHubUrl(), auth.token);
           if (generation !== this.stateGeneration) return cleared();
           if (this.hubAuth !== auth || auth.hubUrl !== this.activeHubUrl()) return { text: '请在原身份下核对聚会。' };
-          if (stRes.ok && (ps.pendingCancelIds.length || ps.activeHosted)) {
-            for (const row of stRes.data?.recentParties ?? []) {
-              if (row.hostPetId !== auth.petId
-                || (!ps.pendingCancelIds.includes(row.partyId) && ps.activeHosted?.partyId !== row.partyId)) continue;
-              if (row.status === 'cancelled' && row.guestCount === 0 && Number.isInteger(row.hostFeeOwn)) {
-                const ref = this.recordPartyRefund(row.partyId, row.hostFeeOwn, partySpendKeyFor(row.partyId));
-                if (ref.refunded) reconcileNote += ' 已确认空桌取消，退回自有 ¥' + ref.refunded + '。';
-              } else if (row.status === 'settled') {
-                ps.pendingCancelIds = ps.pendingCancelIds.filter(id => id !== row.partyId);
-              }
-            }
-            if (this.saveDeliveredState()) this.flushPendingCashLedger();
-          }
-          if (stRes.ok && stRes.data && (!hadPending || (ps.activeHosted && ps.activeHosted.partyId === stRes.data.activeHosted?.partyId))) {
-            const act = stRes.data.activeHosted;
-            hubActiveHosted = act && act.status === 'open' ? act : null;
-            if (act && act.status === 'open') {
-              const inheritedKey = partySpendKeyFor(act.partyId);
-              ps.activeHosted = {
-                partyId: act.partyId,
-                scope: act.scope,
-                theme: act.theme,
-                festivalId: act.festivalId,
-                note: act.note,
-                maxGuests: act.maxGuests,
-                guestCount: act.guestCount,
-                hostFeeOwn: act.hostFeeOwn,
-                canCancel: act.canCancel,
-                status: 'open',
-                expiresAt: act.expiresAt ?? new Date(now.getTime() + PARTY_TTL_MS).toISOString(),
-                createdAt: act.createdAt ?? now.toISOString(),
-                mode: 'hub',
-                // 状态刷新重建同一场聚会时保留本地原支付身份；不同聚会绝不继承旧键。
-                ...(inheritedKey ? { curiositySpendKey: inheritedKey } : {}),
-              };
-              if (inheritedKey) rememberPartySpendKey(act.partyId, inheritedKey);
-              this.saveDeliveredState();
-            } else if (ps.activeHosted?.mode === 'hub' && (!act || act.partyId !== ps.activeHosted.partyId)) {
-              ps.activeHosted = null;
-              this.saveDeliveredState();
+          if (stRes.ok && stRes.data) {
+            const synced = this.syncRecentPartiesFromStatus(stRes.data, auth, now, {
+              silentPush: true,
+              hadPending,
+              partySpendKeyFor,
+              rememberPartySpendKey,
+            });
+            if (synced.refundNote) reconcileNote += synced.refundNote;
+            hubActiveHosted = synced.hubActiveHosted;
+            for (const s of synced.newlySynced) {
+              const hm = this.formatShanghaiHm(s.settledAt) || '刚刚';
+              const reasonLabel = partySettleReasonLabel(s);
+              const guestParts = s.guests.slice(0, 8).map((g) => (
+                g.newbieExempt
+                  ? `${g.displayName}（新手免礼）`
+                  : g.giftName
+                    ? `${g.displayName} 带了 ${g.giftName}`
+                    : g.displayName
+              )).join('、');
+              const guestClause = guestParts ? `共 ${s.guestCount} 位街坊：${guestParts}` : `共 ${s.guestCount} 位街坊`;
+              newlySyncedHeadlines.push(`刚刚同步到已收束聚会：「${s.theme}」已于 ${hm} ${reasonLabel}（${guestClause}），收益已入账，详情已记入聚会历史。`);
             }
           }
         }
       }
       const view = buildPartyPanelView(ps, now.getTime());
       const lines: string[] = [];
+      for (const hLine of newlySyncedHeadlines) lines.push(hLine);
       if (args.party_id) lines.push('status 汇总本人聚会，不按 party_id 筛选。赴约、开席、取消或撤回待核赴约时可指定场次。');
       if (reconcileNote) lines.push(reconcileNote);
       if (ps.pendingCancelIds.length) lines.push('取消回执待核，请用原场次重查或重试 cancel：' + ps.pendingCancelIds.join('、'));
@@ -16564,6 +16741,7 @@ export class LifeWorld implements World {
           hostFeeOwn: fee,
           npcFallback: true,
           settleReason: 'offline',
+          createdAt: now.toISOString(),
           settledAt: now.toISOString(),
           guests: npcGuests,
           eggHighlights: npcGuests.map((g) => ({
@@ -16616,6 +16794,43 @@ export class LifeWorld implements World {
           const failRef = refundCancelledParty(this.state, `fail_host_${idemKey}`, fee);
           if (!failRef.alreadyRefunded && failRef.refunded > 0) this.refundAutonomousOp(hostSpendKey ?? '');
           this.saveDeliveredState();
+          const isDailyHostLimit = res.errorCode === 'PARTY_HOST_DAILY_LIMIT'
+            || (res.status === 429 && /上限|每日|limit/i.test(String(res.errorMessage || '')));
+          if (isDailyHostLimit) {
+            try {
+              const stRes = await hubPartyStatus(this.activeHubUrl(), auth.token, 2_500);
+              if (generation === this.stateGeneration && this.hubAuth === auth && auth.hubUrl === this.activeHubUrl() && stRes.ok && stRes.data) {
+                this.syncRecentPartiesFromStatus(stRes.data, auth, now, {
+                  silentPush: true,
+                  hadPending: false,
+                  partySpendKeyFor,
+                  rememberPartySpendKey,
+                });
+              }
+            } catch { /* 只读补查失败绝不影响已完成的退费 */ }
+            const todaySh = this.formatShanghaiDateKey(now);
+            const todayHosted = ps.history.find((h) => (
+              (!h.hostPetId || h.hostPetId === auth.petId)
+              && (this.formatShanghaiDateKey(h.settledAt) === todaySh || (h.createdAt ? this.formatShanghaiDateKey(h.createdAt) === todaySh : false))
+            ));
+            if (todayHosted) {
+              const hitHm = this.formatShanghaiHm(todayHosted.settledAt) || '今日';
+              const hitReason = partySettleReasonLabel(todayHosted);
+              return {
+                text: `发起聚会失败（今日发起聚会已达上限：1 场/日），自有资金 ¥${fee} 已原路退回。今日唯一 1 场主办额度已用于「${todayHosted.theme}」（${hitHm} ${hitReason}，共 ${todayHosted.guestCount} 位街坊），明日 00:00（北京时间）重置；今日仍可赴约参加他人聚会（每日上限 2 场）。`,
+              };
+            }
+            const activeAfter = this.state.partyState?.activeHosted;
+            if (activeAfter && activeAfter.status === 'open') {
+              const hitHm = this.formatShanghaiHm(activeAfter.createdAt) || '今日';
+              return {
+                text: `发起聚会失败（今日发起聚会已达上限：1 场/日），自有资金 ¥${fee} 已原路退回。今日唯一 1 场主办额度已用于「${activeAfter.theme}」（${hitHm} 开席，当前 ${activeAfter.guestCount}/${activeAfter.maxGuests} 位街坊），明日 00:00（北京时间）重置；今日仍可赴约参加他人聚会（每日上限 2 场）。`,
+              };
+            }
+            return {
+              text: `发起聚会失败（今日发起聚会已达上限：1 场/日，含已满员自动收席场次），自有资金 ¥${fee} 已原路退回。明日 00:00（北京时间）重置；可先查聚会状态核对今日纪要，今日仍可赴约参加他人聚会（每日上限 2 场）。`,
+            };
+          }
           return { text: `发起聚会失败（${res.errorMessage || res.errorCode}），自有资金 ¥${fee} 已原路退回。` };
         }
         const checked = await reconcileHost(auth);
@@ -16738,7 +16953,7 @@ export class LifeWorld implements World {
         || !['full', 'early', 'expired'].includes(String(raw.settleReason))) {
         return { text: '未收到该场的有效收束纪要，待收件箱核对。' };
       }
-      const { summary, rewardBit, stage } = this.acceptPartySummary(raw, partyId, now, auth.petId);
+      const { summary, rewardBit, stage } = this.acceptPartySummary(raw, partyId, now, auth.petId, { proactive: false });
       const reason = summary.settleReason === 'full' ? '已满员收席' : summary.settleReason === 'expired' ? '已到期收束' : '已提前开席';
       const giftList = summary.guests.map((g) => (g.giftName ? `${g.displayName || '街坊'}（${g.giftName}）` : (g.displayName || '街坊'))).join('、');
       return {
@@ -32562,6 +32777,51 @@ export class LifeWorld implements World {
         return getHumanGuideChapter(id);
       }
       return getHumanGuidePayload();
+    }
+    if (method === 'refreshParty') {
+      const nowRef = this.now();
+      const generation = this.stateGeneration;
+      if (this.isHubMode()) {
+        const auth = await this.ensureHubReady(generation);
+        if (auth && generation === this.stateGeneration && this.hubAuth === auth) {
+          const psRef = ensurePartyState(this.state);
+          const keyFor = (partyId: string): string => {
+            const pid = String(partyId || '').trim();
+            if (!pid) return '';
+            if (psRef.activeHosted?.partyId === pid && psRef.activeHosted.curiositySpendKey) return psRef.activeHosted.curiositySpendKey;
+            return typeof psRef.partySpendKeys?.[pid] === 'string' ? psRef.partySpendKeys[pid] : '';
+          };
+          const rememberKey = (partyId: string, key: string | undefined): void => {
+            const pid = String(partyId || '').trim();
+            const k = String(key || '').trim();
+            if (!pid || !k) return;
+            psRef.partySpendKeys = Object.fromEntries(Object.entries({ ...(psRef.partySpendKeys ?? {}), [pid]: k }).slice(-60));
+          };
+          try {
+            const stRes = await hubPartyStatus(this.activeHubUrl(), auth.token, 5_000);
+            if (generation === this.stateGeneration && this.hubAuth === auth && stRes.ok && stRes.data) {
+              this.syncRecentPartiesFromStatus(stRes.data, auth, nowRef, {
+                silentPush: false,
+                hadPending: Boolean(psRef.pendingHost),
+                partySpendKeyFor: keyFor,
+                rememberPartySpendKey: rememberKey,
+              });
+            }
+          } catch { /* 手动刷新失败不抛错，保留当前状态 */ }
+          if (generation === this.stateGeneration && this.hubAuth === auth) {
+            await this.syncHubInboxOnly(this.activeHubUrl(), auth, nowRef, generation);
+          }
+          if (generation === this.stateGeneration) {
+            this.emitLifeBroadcast(nowRef);
+          }
+        }
+      }
+      const snapNow = this.now();
+      return {
+        ok: true,
+        partySummary: buildPartyPanelView(this.state.partyState, snapNow.getTime()),
+        ...this.panelSnapshot(snapNow),
+      };
     }
     if (panel==='now' && method==='heritageHistory') return this.olderHeritage(args);
     const now = this.now();

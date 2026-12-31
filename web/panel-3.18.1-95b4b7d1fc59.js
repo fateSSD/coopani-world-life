@@ -3800,6 +3800,7 @@ const MOD_SLOT_HELP_KEY = Object.freeze({
   dlc_career_shift: 'career_academy_shift',
   dlc_career_official_summary: 'dlc3_career_official',
   party_active_overview: 'growth_social_party',
+  party_recent_settled_overview: 'growth_social_party',
 });
 
 const foodTaxTerms = '付费烟火食集期间，符合条件的本城食摊和小店餐食免镇税，中央税照常。免费场照常计税，以成交结算为准。';
@@ -11607,6 +11608,51 @@ const panels = {
           if (!cards.some(c=>c?.modId==='life.mayor')) pulseGrowth();
         };
         let refreshBtn, courseStamp, courseRead;
+        let partyRefreshBusy = false;
+        let partyRefreshErr = '';
+        let lastPartyAutoRefreshMs = 0;
+        const fmtPartyDur = (createdAt, settledAt) => {
+          if (!createdAt || !settledAt) return '';
+          const sMs = Date.parse(createdAt);
+          const eMs = Date.parse(settledAt);
+          if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs < sMs) return '';
+          const totalSec = Math.max(1, Math.round((eMs - sMs) / 1000));
+          if (totalSec < 60) return `${totalSec} 秒`;
+          const totalMin = Math.floor(totalSec / 60);
+          const remSec = totalSec % 60;
+          if (totalMin < 60) return remSec > 0 ? `${totalMin} 分 ${remSec} 秒` : `${totalMin} 分钟`;
+          const hours = Math.floor(totalMin / 60);
+          const remMin = totalMin % 60;
+          return remMin > 0 ? `${hours} 小时 ${remMin} 分` : `${hours} 小时`;
+        };
+        const refreshPartyNow = (manual = false) => {
+          if (partyRefreshBusy) return Promise.resolve();
+          if (!manual && Date.now() - lastPartyAutoRefreshMs < 15_000) return Promise.resolve();
+          partyRefreshBusy = true;
+          partyRefreshErr = '';
+          lastPartyAutoRefreshMs = Date.now();
+          if (manual && lastSnap) render(lastSnap);
+          const epoch = tabEpoch;
+          return Promise.resolve(ctx.invoke('refreshParty', [])).then((fresh) => {
+            partyRefreshBusy = false;
+            if (!alive || !mountGuard.isActive() || epoch !== tabEpoch) return;
+            if (fresh && fresh.uiV2) {
+              render(fresh);
+            } else if (fresh && fresh.partySummary && lastSnap) {
+              lastSnap = { ...lastSnap, uiV2: { ...(lastSnap.uiV2 || {}), partySummary: fresh.partySummary } };
+              render(lastSnap);
+            } else if (manual && lastSnap) {
+              render(lastSnap);
+            }
+          }).catch((e) => {
+            partyRefreshBusy = false;
+            if (!alive || !mountGuard.isActive() || epoch !== tabEpoch) return;
+            if (manual) {
+              partyRefreshErr = (e && e.message) ? `刷新失败：${e.message}` : '刷新失败，请稍后重试';
+              if (lastSnap) render(lastSnap);
+            }
+          });
+        };
         const visible = () => alive && mountGuard.isActive() && subTab === 'knowledge' && !document.hidden;
         const courseKey = s => JSON.stringify([s?.courseInProgressId, s?.courseSavePending, s?.knowledgeSystem?.activeCourses,
           s?.knowledgeSystem?.allocated, s?.knowledgeSystem?.unspentPoints]);
@@ -11658,6 +11704,9 @@ const panels = {
             tabEpoch += 1;
             courseRead = null;
             pulseGrowth.reset();
+            if (subTab === 'social' && d?.hub?.enabled) {
+              void refreshPartyNow(false);
+            }
           }
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
@@ -12113,9 +12162,21 @@ const panels = {
           }
           socialSec.append(visCard);
 
-          // P3 只读聚会卡片（零操作按钮，所有动态字段均经 esc() 转义）
+          // P3 聚会卡片（只读留档 + 手动同步刷新，零开席/取消等遥控按钮，全部动态文本经 el()/textContent 渲染）
           const pCard = el('div', 'lf-card');
-          pCard.append(headingWithHelp('h3', '邻里聚会与贺岁茶会', 'growth_social_party', modal));
+          const pHead = el('div', 'lf-mkt-head');
+          pHead.append(headingWithHelp('h3', '邻里聚会与贺岁茶会', 'growth_social_party', modal));
+          const pRefBtn = el('button', 'lf-btn sm', partyRefreshBusy ? '刷新中…' : '刷新');
+          pRefBtn.type = 'button';
+          pRefBtn.disabled = partyRefreshBusy;
+          pRefBtn.setAttribute('data-party-refresh', '1');
+          pRefBtn.title = '同步最新开席与收席状态';
+          pRefBtn.addEventListener('click', () => { void refreshPartyNow(true); });
+          pHead.append(pRefBtn);
+          pCard.append(pHead);
+          if (partyRefreshErr) {
+            pCard.append(el('p', 'lf-note-line', partyRefreshErr));
+          }
           const pView = (d.uiV2 && d.uiV2.partySummary) || null;
           if (!pView || (!pView.activeHosted && !(Array.isArray(pView.history) && pView.history.length))) {
             const emptyHint = el('p', 'lf-muted', '尚无聚会记录 · 对桌宠说「开个同城茶会」或「逛逛聚会池」即可触发，支持单机街坊围炉与跨服接龙');
@@ -12149,6 +12210,7 @@ const panels = {
             const hist = Array.isArray(pView.history) ? pView.history.slice(0, 20) : [];
             if (hist.length) {
               const hList = el('ul', 'lf-list');
+              hList.setAttribute('data-party-history-list', '1');
               for (const h of hist) {
                 const guests = Array.isArray(h.guests) ? h.guests : [];
                 const guestSummary = guests.length
@@ -12157,11 +12219,14 @@ const panels = {
                 const eggSummary = Array.isArray(h.eggHighlights) && h.eggHighlights.length
                   ? h.eggHighlights.map((e) => String(e.label || '')).filter(Boolean).join(' / ')
                   : '';
+                const durTxt = fmtPartyDur(h.createdAt, h.settledAt);
+                const startBit = h.createdAt ? `${fmtLocal(h.createdAt, 'hm')} 开席${durTxt ? ` · 历时 ${durTxt}` : ''}` : '';
                 const bits = [
                   `【${h.theme || ''}】`,
                   h.scopeLabel || (h.scope === 'global' ? '全服' : '同城'),
                   h.reasonLabel || (h.npcFallback ? '熟脸街坊补位' : '已收束'),
-                  h.settledAt ? fmtLocal(h.settledAt, 'mdhm') : '',
+                  startBit || (h.settledAt ? fmtLocal(h.settledAt, 'mdhm') : ''),
+                  startBit && h.settledAt ? `收席 ${fmtLocal(h.settledAt, 'mdhm')}` : '',
                 ].filter(Boolean);
                 const detail = [
                   bits.join(' · '),
@@ -12169,12 +12234,26 @@ const panels = {
                   eggSummary ? `彩蛋：${eggSummary}` : '',
                   h.summaryText ? String(h.summaryText) : '',
                 ].filter(Boolean).join(' ｜ ');
-                hList.append(el('li', null, detail));
+                const li = el('li', null);
+                li.append(el('span', null, detail));
+                const rd = h.rewardDelta && typeof h.rewardDelta === 'object' ? h.rewardDelta : null;
+                if (rd) {
+                  const rParts = [];
+                  if (typeof rd.social === 'number' && rd.social > 0) rParts.push(`社交 +${rd.social}`);
+                  if (typeof rd.fun === 'number' && rd.fun > 0) rParts.push(`娱乐 +${rd.fun}`);
+                  if (typeof rd.mood === 'number' && rd.mood > 0) rParts.push(`心情 +${rd.mood}`);
+                  if (rParts.length) {
+                    const chip = el('span', 'lf-chip good', rParts.join(' · '));
+                    chip.style.marginLeft = '6px';
+                    li.append(chip);
+                  }
+                }
+                hList.append(li);
               }
               pCard.append(hList);
             }
           }
-          pCard.append(el('p', 'lf-note-line', '本页仅作只读留档，不提供任何操作按钮；异步挂起不占桌宠时间，等待期间可照常打工、出门、吃饭或串门。仅未到期且城服允许取消的空桌可取消退费，费用只退原支付档。到期后可请桌宠按到期结果收席。已有街坊入席后不可单方取消，但可随时对桌宠说“现在提前开席”，满员或 24 小时到期也会自动收束。'));
+          pCard.append(el('p', 'lf-note-line', '本页仅展示聚会实况与历史留档，不提供开席/取消等遥控按钮；点右上角「刷新」可立即同步最新状态。异步挂起不占桌宠时间，有街坊入席可提前开席，满员或 24 小时到期自动收束。'));
           socialSec.append(pCard);
 
           const jCard = el('div', 'lf-card');
@@ -12354,6 +12433,9 @@ const panels = {
 
         pulseGrowth = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
           if (visible()) return refreshGrowth();
+          if (subTab === 'social' && lastSnap?.hub?.enabled && lastSnap?.uiV2?.partySummary?.activeHosted) {
+            return refreshPartyNow(false);
+          }
           const epoch = tabEpoch;
           return ctx.invoke('snapshot', [{passive:true}]).then(fresh => {
             if (tabEpoch === epoch) render(fresh);

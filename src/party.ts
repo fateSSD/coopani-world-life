@@ -99,11 +99,13 @@ export interface PartySummaryRecord {
   hostFeeOwn: number;
   npcFallback: boolean;
   settleReason: 'full' | 'expired' | 'offline' | 'early';
+  createdAt?: string;
   settledAt: string;
   guests: PartyGuestRecord[];
   eggHighlights: Array<{ guestPetId: string; displayName: string; eggType: string; label: string }>;
   summaryText: string;
   rewardMult?: number;
+  rewardDelta?: { social?: number; fun?: number; mood?: number };
 }
 
 export interface PartyPendingHost {
@@ -304,6 +306,18 @@ function normSummaryRecord(raw: unknown): PartySummaryRecord | null {
   const rewardMult = typeof o.rewardMult === 'number' && Number.isFinite(o.rewardMult)
     ? Math.max(0, Math.min(1, o.rewardMult))
     : undefined;
+  const createdAt = typeof o.createdAt === 'string' && Number.isFinite(Date.parse(o.createdAt))
+    ? o.createdAt
+    : undefined;
+  let rewardDelta: { social?: number; fun?: number; mood?: number } | undefined;
+  if (o.rewardDelta && typeof o.rewardDelta === 'object' && !Array.isArray(o.rewardDelta)) {
+    const rd = o.rewardDelta as Record<string, unknown>;
+    const parsed: { social?: number; fun?: number; mood?: number } = {};
+    if (typeof rd.social === 'number' && Number.isFinite(rd.social)) parsed.social = Math.max(0, Math.min(100, Math.round(rd.social)));
+    if (typeof rd.fun === 'number' && Number.isFinite(rd.fun)) parsed.fun = Math.max(0, Math.min(100, Math.round(rd.fun)));
+    if (typeof rd.mood === 'number' && Number.isFinite(rd.mood)) parsed.mood = Math.max(0, Math.min(100, Math.round(rd.mood)));
+    if (Object.keys(parsed).length > 0) rewardDelta = parsed;
+  }
   return {
     partyId,
     hostPetId: normStr(o.hostPetId, 80),
@@ -318,11 +332,13 @@ function normSummaryRecord(raw: unknown): PartySummaryRecord | null {
     hostFeeOwn: normInt(o.hostFeeOwn, 0, 500, PARTY_REGULAR_FEE),
     npcFallback: Boolean(o.npcFallback),
     settleReason,
+    ...(createdAt ? { createdAt } : {}),
     settledAt: typeof o.settledAt === 'string' && Number.isFinite(Date.parse(o.settledAt)) ? o.settledAt : new Date(0).toISOString(),
     guests,
     eggHighlights: highlights,
     summaryText: normStr(o.summaryText, 240),
     ...(rewardMult !== undefined ? { rewardMult } : {}),
+    ...(rewardDelta ? { rewardDelta } : {}),
   };
 }
 
@@ -764,9 +780,24 @@ export function recordPartyHistory(
     appliedReward = true;
   }
 
+  const inheritedCreatedAt =
+    (typeof summary.createdAt === 'string' && Number.isFinite(Date.parse(summary.createdAt)))
+      ? summary.createdAt
+      : (ps.activeHosted && ps.activeHosted.partyId === summary.partyId && typeof ps.activeHosted.createdAt === 'string' && Number.isFinite(Date.parse(ps.activeHosted.createdAt)))
+        ? ps.activeHosted.createdAt
+        : undefined;
+  const computedRewardDelta = appliedReward && delta
+    ? {
+      social: delta.social,
+      fun: delta.fun,
+      ...(delta.cozy + delta.pride > 0 ? { mood: delta.cozy + delta.pride } : {}),
+    }
+    : summary.rewardDelta;
   const stored: PartySummaryRecord = {
     ...summary,
+    ...(inheritedCreatedAt ? { createdAt: inheritedCreatedAt } : {}),
     ...(appliedReward ? { rewardMult } : {}),
+    ...(computedRewardDelta ? { rewardDelta: computedRewardDelta } : {}),
   };
   ps.history = [stored, ...ps.history].slice(0, PARTY_HISTORY_LIMIT);
   if (ps.activeHosted && ps.activeHosted.partyId === summary.partyId) {
@@ -845,13 +876,87 @@ export function buildPartyPanelView(
   };
 }
 
-/** 仅当存在进行中的开放聚会时返回 1 张只读概览卡；否则严格返回 null（零空占位）。 */
+export function partySettleReasonLabel(h: Pick<PartySummaryRecord, 'npcFallback' | 'settleReason'>): string {
+  if (h.npcFallback) return '熟脸街坊补位';
+  if (h.settleReason === 'full') return '满员收席';
+  if (h.settleReason === 'early') return '提前开席';
+  if (h.settleReason === 'offline') return '本地成席';
+  return '到期收席';
+}
+
+export function formatPartyDuration(createdAt?: string, settledAt?: string): string {
+  if (!createdAt || !settledAt) return '';
+  const startMs = Date.parse(createdAt);
+  const endMs = Date.parse(settledAt);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return '';
+  const totalSec = Math.max(1, Math.round((endMs - startMs) / 1000));
+  if (totalSec < 60) return `${totalSec} 秒`;
+  const totalMin = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (totalMin < 60) return remSec > 0 ? `${totalMin} 分 ${remSec} 秒` : `${totalMin} 分钟`;
+  const hours = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  return remMin > 0 ? `${hours} 小时 ${remMin} 分` : `${hours} 小时`;
+}
+
+const PARTY_RECENT_OVERVIEW_WINDOW_MS = 30 * 60_000;
+
+/**
+ * 进行中聚会返回 `party_active_overview`；
+ * 无进行中聚会但最近 1 场在 30 分钟内刚收席时，返回 1 张只读过渡回执卡 `party_recent_settled_overview`；
+ * 超过 30 分钟或无历史记录时严格返回 null（零永久空占位）。
+ */
 export function buildPartyOverviewSlotCard(
   partyState: PartyRuntimeState | undefined,
   nowMs: number,
 ): UiSlotCardPayload | null {
   const active = partyState?.activeHosted;
-  if (!active || active.status !== 'open') return null;
+  if (!active || active.status !== 'open') {
+    const latest = partyState?.history?.[0];
+    if (!latest || !latest.settledAt) return null;
+    const settledMs = Date.parse(latest.settledAt);
+    const ageMs = nowMs - settledMs;
+    if (!Number.isFinite(settledMs) || ageMs < 0 || ageMs > PARTY_RECENT_OVERVIEW_WINDOW_MS) return null;
+    const reasonLabel = partySettleReasonLabel(latest);
+    const guests = Array.isArray(latest.guests) ? latest.guests : [];
+    const guestBrief = guests.slice(0, 4).map((g) => (
+      g.newbieExempt
+        ? `${g.displayName}（免礼）`
+        : g.giftName
+          ? `${g.displayName}（${g.giftName}）`
+          : g.displayName
+    )).join('、');
+    const guestMore = guests.length > 4 ? `等 ${guests.length} 位` : '';
+    const durTxt = formatPartyDuration(latest.createdAt, latest.settledAt);
+    const rd = latest.rewardDelta;
+    const rewardParts: string[] = [];
+    if (rd && typeof rd.social === 'number' && rd.social > 0) rewardParts.push(`社交 +${rd.social}`);
+    if (rd && typeof rd.fun === 'number' && rd.fun > 0) rewardParts.push(`娱乐 +${rd.fun}`);
+    if (rd && typeof rd.mood === 'number' && rd.mood > 0) rewardParts.push(`心情 +${rd.mood}`);
+    return {
+      modId: 'party_recent_settled_overview',
+      slot: 'overview_widgets',
+      order: 4,
+      title: '🏮 刚刚收席的邻里聚会',
+      badgeText: reasonLabel,
+      readOnly: true,
+      blocks: [
+        {
+          type: 'kv',
+          items: [
+            { label: '主题', value: latest.theme, tone: 'ok' },
+            { label: '宾客', value: guestBrief ? `${latest.guestCount} 位（${guestBrief}${guestMore ? ` ${guestMore}` : ''}）` : `${latest.guestCount} 位街坊`, tone: 'default' },
+            ...(durTxt ? [{ label: '历时', value: durTxt, tone: 'default' as const }] : []),
+            ...(rewardParts.length ? [{ label: '收益', value: rewardParts.join(' · '), tone: 'ok' as const }] : []),
+          ],
+        },
+        {
+          type: 'note',
+          text: '收益已入账，完整纪要见成长 → 社交与旅行。',
+        },
+      ],
+    };
+  }
   const { expired, canCancel } = partyAvailability(active, nowMs);
   const remMin = Math.max(0, Math.round((Date.parse(active.expiresAt) - nowMs) / 60_000));
   const remHours = Math.floor(remMin / 60);

@@ -291,4 +291,15 @@ test('3.18.1 盲审 R1 防回退（F-1/F-2/F-3/F-4）：工龄口径、日常房
   assert.ok(panelSrc.includes('`清空搜索查看全部 ${chapters.length} 章`'), '空态按钮应动态插值 chapters.length');
   assert.match(panelSrc, /terms = trimmed\.split\(\/\\s\+\/\)\.filter\(Boolean\)/, '应支持按空白拆出多词');
   assert.match(panelSrc, /if \(s <= 0\) return 0;/, '多词检索应要求每个词均命中（AND）');
+
+  // Item 296 第 9 章聚会口径防回退：禁止主办费新手豁免误述，明示满员即刻自动收席与每日主办上限 1 场
+  const ch9 = full.chapters.find((c) => c.id === 'town-social-mayor');
+  assert.ok(ch9);
+  const ch9Party = ch9.points.find((p) => p.heading.includes('异步邻里聚会'));
+  assert.ok(ch9Party);
+  assert.doesNotMatch(ch9Party.body, /均仅自有资金，7 天新手期豁免/);
+  assert.match(ch9Party.body, /来宾坐满会立即自动收席/);
+  assert.match(ch9Party.body, /每日主办上限 1 场/);
+  assert.match(ch9Party.body, /每日赴约上限 2 场/);
+  assert.match(ch9Party.body, /入职未满 7 天且自有资金不足 100 元时可免礼赴约/);
 });
