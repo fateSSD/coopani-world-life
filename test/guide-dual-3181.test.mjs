@@ -256,3 +256,39 @@ test('3.18.1 一次性版本轻备忘在关闭/开启三期学院双态均 <= 18
     }
   }
 });
+
+test('3.18.1 盲审 R1 防回退（F-1/F-2/F-3/F-4）：工龄口径、日常房租归属、已核工资额度与前端多词 AND 检索', () => {
+  const full = getHumanGuidePayload();
+  const ch3 = full.chapters.find((c) => c.id === 'money-bank');
+  const ch4 = full.chapters.find((c) => c.id === 'work-leave');
+  assert.ok(ch3 && ch4);
+
+  // F-1：第 4 章严禁误述「居家正式岗已取消工龄门槛」，须明确区分总服工龄门槛与本地出工天数校验
+  const allGuideText = JSON.stringify(full);
+  assert.doesNotMatch(allGuideText, /居家正式岗已取消工龄门槛/);
+  const ch4JobPt = ch4.points.find((p) => p.heading.includes('岗位结构'));
+  assert.ok(ch4JobPt);
+  assert.match(ch4JobPt.body, /无须额外总服工龄门槛/);
+  assert.match(ch4JobPt.body, /本地出工天数/);
+
+  // F-2：第 3 章将「日常房租」归入零花钱适用范围，且不混入自有资金专属项
+  const ch3Split = ch3.points.find((p) => p.heading.includes('严格分账'));
+  const ch3Allow = ch3.points.find((p) => p.heading.includes('零花钱适用范围'));
+  assert.ok(ch3Split && ch3Allow);
+  assert.doesNotMatch(ch3Split.body, /搬家押金与房租/);
+  assert.match(ch3Split.body, /搬家押金与换房升级/);
+  assert.match(ch3Allow.body, /日常房租/);
+
+  // F-3：第 3 章鲸联券兑换须写明「总服已核工资额度」与「晴雨表实时牌价」
+  const ch3Whale = ch3.points.find((p) => p.heading.includes('鲸联券'));
+  assert.ok(ch3Whale);
+  assert.match(ch3Whale.body, /总服已核工资额度/);
+  assert.match(ch3Whale.body, /晴雨表实时牌价/);
+
+  // F-4：新面板无硬编码「清空搜索查看全部 10 章」，且具备空格多词 AND 检索逻辑
+  const panelSrc = readFileSync(new URL('../' + pkg.cortico.webUiClient, import.meta.url), 'utf8');
+  assert.equal(panelSrc.includes("'清空搜索查看全部 10 章'"), false, '不得硬编码 10 章');
+  assert.ok(panelSrc.includes('`清空搜索查看全部 ${chapters.length} 章`'), '空态按钮应动态插值 chapters.length');
+  assert.match(panelSrc, /terms = trimmed\.split\(\/\\s\+\/\)\.filter\(Boolean\)/, '应支持按空白拆出多词');
+  assert.match(panelSrc, /if \(s <= 0\) return 0;/, '多词检索应要求每个词均命中（AND）');
+});

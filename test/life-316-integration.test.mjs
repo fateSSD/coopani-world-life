@@ -24,7 +24,7 @@ test('包入口共用换装、图纸和学院快照，开关、节律与重启�
   const panel = (method, args, id = 'extensions') => world.webUi().invoke(id, method, args ? [args] : []);
   const tool = (name, args) => world.tools().find(x => x.name === name).handler(args);
   assert.equal(pkg.main, pkg.exports['.']);
-  assert.equal(pkg.cortico.webUiClient, `web/panel-${pkg.version}-b1c694fba82c.js`);
+  assert.equal(pkg.cortico.webUiClient, `web/panel-${pkg.version}-94077ab5da45.js`);
   const { default: ui } = await import(new URL('../' + pkg.cortico.webUiClient, import.meta.url));
   for (const { id } of world.webUi().panels) assert.equal(typeof ui.panels[id].mount, 'function', id);
   await world.start(host);

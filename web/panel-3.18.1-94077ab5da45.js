@@ -5092,9 +5092,7 @@ function createViewerModal(hostWrap) {
       const openToken = ++fullGuideOpenToken;
       bd.setAttribute('data-full-guide-modal', '1');
 
-      const chapterSearchScore = (ch, q) => {
-        if (!q) return 1;
-        const ql = q.toLowerCase();
+      const scoreSingleTerm = (ch, ql) => {
         let score = 0;
         if (String(ch.num) === ql || String(ch.id || '').toLowerCase() === ql) score += 100;
         if (Array.isArray(ch.keywords)) {
@@ -5115,6 +5113,21 @@ function createViewerModal(hostWrap) {
         )) score += 6;
         if (Array.isArray(ch.sayExamples) && ch.sayExamples.some((s) => String(s || '').toLowerCase().includes(ql))) score += 8;
         return score;
+      };
+
+      const chapterSearchScore = (ch, q) => {
+        const trimmed = String(q || '').trim().toLowerCase();
+        if (!trimmed) return 1;
+        const terms = trimmed.split(/\s+/).filter(Boolean);
+        if (terms.length <= 1) return scoreSingleTerm(ch, terms[0] || trimmed);
+        let total = 0;
+        for (const term of terms) {
+          const s = scoreSingleTerm(ch, term);
+          if (s <= 0) return 0;
+          total += s;
+        }
+        if (scoreSingleTerm(ch, trimmed) > 0) total += 15;
+        return total;
       };
 
       const renderLoaded = (container, payload) => {
@@ -5240,7 +5253,7 @@ function createViewerModal(hostWrap) {
             emptyBox.hidden = false;
             emptyBox.innerHTML = '';
             emptyBox.append(el('div', null, `未找到与「${trimmed}」匹配的玩法章节，可以换个关键词试试。`));
-            const resetBtn = el('button', 'lf-btn sm', '清空搜索查看全部 10 章');
+            const resetBtn = el('button', 'lf-btn sm', `清空搜索查看全部 ${chapters.length} 章`);
             resetBtn.type = 'button';
             resetBtn.addEventListener('click', () => {
               query = '';
