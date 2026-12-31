@@ -8,7 +8,7 @@
  *
  * 硬约定（任一不满足直接 FAIL，绝不静默跳过）：
  * - 统一 HUB_ROOT（LLFE_DIR 归一到 HUB_ROOT，双设冲突 FAIL）与 EXPECT_HUB_SHA；
- * - 强制候选必须为 post 模式：hubEntryCount=1033、addedVerified=120、toAddPending=0；旧 913 基线只能通过显式 old-preflight 独立预检，绝不允许冒充候选通过；
+ * - 强制候选必须为 post 模式：hubEntryCount=1035、addedVerified=120、toAddPending=0；旧 915 基线只能通过显式 old-preflight 独立预检，绝不允许冒充候选通过；
  * - 缺参 / 目录不存在 / 非 git / 工作树脏 / SHA 不符 / 清单自校验或与源码不符 / Life 缺 main 基线 / Life 脏目录 / 产物缺失或函数行为不一致 一律 FAIL；
  * - 源码指导价表逐条枚举解析（不允许正则漏读表达式条目，无法解析即报错），逐项核实唯一性；
  * - 候选 llfe 只读：绝不写入候选目录。
@@ -27,7 +27,7 @@ import {
   loadManifestFile,
 } from './export-festival-guides-manifest.mjs';
 
-export const BASE_HUB_GUIDE_COUNT = 913;
+export const BASE_HUB_GUIDE_COUNT = 915;
 export const MANUAL_LEGACY_ALIAS = Object.freeze({ name: '清蒸芦花肥鳜鱼', price: 68, category: 'food', kind: 'dish' });
 
 export class HubGateError extends Error {
@@ -574,8 +574,8 @@ function checkLookupEntry(lookup, name, expected, label, codePrefix) {
 
 /**
  * 纯校验核心：对给定解析后的 8 表 + lookup 函数 + 清单做全量校验。
- * mode='post'（默认，强制候选）必须 1033 条且新增 120 道全部可查；
- * mode='old-preflight' 仅作为旧 913 表的显式独立预检，绝不作为候选门禁通过。
+ * mode='post'（默认，强制候选）必须 1035 条且新增 120 道全部可查；
+ * mode='old-preflight' 仅作为旧 915 表的显式独立预检，绝不作为候选门禁通过。
  */
 export function validateGuideDataset({ parsed, lookup, manifest, label = '候选 Hub', mode = 'post' }) {
   if (!parsed || !parsed.ordered || !Array.isArray(parsed.tables)) fail('BAD_PARSED', '缺少解析后的 Hub 指导价表');
@@ -667,7 +667,7 @@ export function validateGuideDataset({ parsed, lookup, manifest, label = '候选
     };
   }
 
-  // 强制候选 post 模式：必须是 913 + 120 = 1033，且新增 120 道全部真实存在
+  // 强制候选 post 模式：必须是 915 + 120 = 1035，且新增 120 道全部真实存在
   const count = parsed.ordered.size;
   if (count !== BASE_HUB_GUIDE_COUNT + addedCount) {
     if (count === BASE_HUB_GUIDE_COUNT) {

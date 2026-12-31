@@ -185,7 +185,7 @@ function buildGuideModuleSource(parsed, { omitNewDishNames = new Set() } = {}) {
   return { main, extra };
 }
 
-/** 生成干净旧 913 Hub 夹具（git 仓库 + 完整 dist），用于 oldClean/unmapped CLI 回归。 */
+/** 生成干净旧 915 Hub 夹具（git 仓库 + 完整 dist），用于 oldClean/unmapped CLI 回归。 */
 function makeOldCleanHubFixture(parsedPost, manifest) {
   const dir = mkdtempSync(join(tmpdir(), 'life-hub-old-clean-'));
   const newNames = new Set(manifest.toAddToDishGuides.map((d) => d.name));
@@ -207,7 +207,7 @@ function makeOldCleanHubFixture(parsedPost, manifest) {
   execFileSync('git', ['config', 'user.email', 'test@example.test'], { cwd: dir });
   execFileSync('git', ['config', 'user.name', 'test'], { cwd: dir });
   execFileSync('git', ['add', '-A'], { cwd: dir });
-  execFileSync('git', ['commit', '-q', '-m', 'old 913 clean fixture'], { cwd: dir });
+  execFileSync('git', ['commit', '-q', '-m', 'old 915 clean fixture'], { cwd: dir });
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim();
   return { dir, sha, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
@@ -261,7 +261,7 @@ test('① 门禁环境解析与 CLI：缺 HUB_ROOT / 缺 EXPECT_HUB_SHA / 双设
   }
 });
 
-test('② 强制候选门禁只接受 post：真实 gannet 候选（1033/120/120/0）通过，清单与三字段/价格/库存上限产物契约一致', async () => {
+test('② 强制候选门禁只接受 post：真实候选（1035/120/120/0）通过，清单与三字段/价格/库存上限产物契约一致', async () => {
   const envInfo = resolveHubEnv(); // 未提供 HUB_ROOT/EXPECT_HUB_SHA 时这里直接 FAIL（绝不静默跳过）
   const summary = await verifyCandidateHub();
   assert.equal(summary.ok, true);
@@ -276,9 +276,9 @@ test('② 强制候选门禁只接受 post：真实 gannet 候选（1033/120/120
   assert.equal(summary.addedCount, 120);
   assert.equal(summary.addedVerified, 120, '新增 120 道必须全部可查');
   assert.equal(summary.toAddPending, 0, 'post 模式不得再有待追加项');
-  assert.equal(summary.hubEntryCount, 913 + 120);
-  assert.equal(summary.srcCount, 913 + 120);
-  assert.equal(summary.distCount, 913 + 120);
+  assert.equal(summary.hubEntryCount, 915 + 120);
+  assert.equal(summary.srcCount, 915 + 120);
+  assert.equal(summary.distCount, 915 + 120);
   assert.equal(summary.priceCapVerified, true);
   const files = assertHubBuild(envInfo.hubRoot,envInfo.expectSha,summary);
   assert.equal(summary.distFilesVerified,files.length);
@@ -308,7 +308,7 @@ test('② 强制候选门禁只接受 post：真实 gannet 候选（1033/120/120
   // 真实 llfe 三字段 / 价格 / 库存上限查询：旧 29 与新增 120 全部精确命中
   const itemGuidesUrl = pathToFileURL(join(envInfo.hubRoot, 'src/services/item-guides.ts')).href;
   const hubMod = await import(`${itemGuidesUrl}?hubtest=${Date.now()}`);
-  assert.equal(hubMod.officialGuideEntryCount(), 1033);
+  assert.equal(hubMod.officialGuideEntryCount(), 1035);
   for (const oldId of OLD_29_FESTIVAL_IDS) {
     const d = manifest.allFestivalDishes.find((x) => x.id === oldId);
     assert.deepEqual(hubMod.lookupOfficialGuide(d.name), { category: 'food', kind: 'dish', price: d.suggestedPrice }, `旧节庆菜查询不一致：${d.name}`);
@@ -326,7 +326,7 @@ test('② 强制候选门禁只接受 post：真实 gannet 候选（1033/120/120
   const cliOut = JSON.parse(cli.stdout);
   assert.equal(cliOut.ok, true);
   assert.equal(cliOut.mode, 'post');
-  assert.equal(cliOut.hubEntryCount, 1033);
+  assert.equal(cliOut.hubEntryCount, 1035);
   assert.equal(cliOut.addedVerified, 120);
   assert.equal(cliOut.toAddPending, 0);
   assert.equal(cliOut.manifestSha256, sha256);
@@ -660,7 +660,7 @@ test('③ 负例：新菜实际存在校验（漏菜/错价/同价异 kind）、
   }
 });
 
-test('④ 源码逐条枚举唯一性：表达式重复行/普通重复行/非法条目必须报错；干净旧 913 表默认 post 拒绝且仅显式 old-preflight 可用', async () => {
+test('④ 源码逐条枚举唯一性：表达式重复行/普通重复行/非法条目必须报错；干净旧 915 表默认 post 拒绝且仅显式 old-preflight 可用', async () => {
   const envInfo = resolveHubEnv();
   const { manifest } = loadManifestFile(envInfo.manifestPath);
   const parsedPost = parseHubGuideTables(envInfo.hubRoot);
@@ -717,7 +717,7 @@ test('④ 源码逐条枚举唯一性：表达式重复行/普通重复行/非�
     rmSync(tmp, { recursive: true, force: true });
   }
 
-  // 干净旧 913 表（独立夹具 + 真实 CLI）：默认强制候选入口必须 FAIL，显式 old-preflight 才通过
+  // 干净旧 915 表（独立夹具 + 真实 CLI）：默认强制候选入口必须 FAIL，显式 old-preflight 才通过
   const oldHub = makeOldCleanHubFixture(parsedPost, manifest);
   try {
     const oldParsed = parseHubGuideTables(oldHub.dir);
@@ -730,7 +730,7 @@ test('④ 源码逐条枚举唯一性：表达式重复行/普通重复行/非�
     const preflight = validateGuideDataset({ parsed: oldParsed, lookup: oldSrcMod.lookupOfficialGuide, manifest, mode: 'old-preflight' });
     assert.equal(preflight.mode, 'old-preflight');
     assert.equal(preflight.preflightOnly, true);
-    assert.equal(preflight.hubEntryCount, 913);
+    assert.equal(preflight.hubEntryCount, 915);
     assert.equal(preflight.addedVerified, 0);
     assert.equal(preflight.toAddPending, 120);
 
@@ -739,8 +739,8 @@ test('④ 源码逐条枚举唯一性：表达式重复行/普通重复行/非�
       EXPECT_HUB_SHA: oldHub.sha,
       FESTIVAL_GUIDES_MANIFEST: envInfo.manifestPath,
     }));
-    assert.notEqual(r.status, 0, '干净旧 913 表绝不能通过强制候选门禁');
-    assert.match(r.stderr, /MODE_NOT_POST|旧 913 条基线指导价表/);
+    assert.notEqual(r.status, 0, '干净旧 915 表绝不能通过强制候选门禁');
+    assert.match(r.stderr, /MODE_NOT_POST|旧 915 条基线指导价表/);
     assert.doesNotMatch(r.stdout, /"ok":true/);
   } finally {
     oldHub.cleanup();

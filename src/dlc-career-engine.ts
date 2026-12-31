@@ -25,6 +25,7 @@ import {
 } from './state.ts';
 import { creditWallet, debitWallet } from './wallet.ts';
 import { directWhaleForCareerShift, formatShiftPay, splitShiftPay, type DirectWhaleInfo } from './jobs.ts';
+import { dateKeyForInstantInZone } from './schedule.ts';
 
 const MIN_MS = 60_000;
 const HOUR_MS = 60 * MIN_MS;
@@ -117,6 +118,17 @@ export interface CareerOptions {
   townPayMults?: Record<string, number>;
   /** 与 advance 一致的地点、街道、城邦和家具。 */
   ext?: AdvanceExt;
+  /** 宠物所在城市当地自然日（YYYY-MM-DD，由 world.ts 按 herLocalMoment 传入，避免跨时区时钟撕裂）。 */
+  dayKey?: string;
+  /** 当前所在阶段（home / staying / traveling），用于统一生病与请假语义。 */
+  phase?: 'home' | 'staying' | 'traveling';
+}
+
+function resolveCareerDayKey(nowMs: number, opts?: { dayKey?: string }, state?: LifeState): string {
+  if (opts?.dayKey && /^\d{4}-\d{2}-\d{2}$/.test(opts.dayKey)) return opts.dayKey;
+  const tz = state?.lastKnownTimezone?.trim() || state?.homeTimezone?.trim() || '';
+  if (tz) return dateKeyForInstantInZone(new Date(nowMs), tz);
+  return careerDayKey(nowMs);
 }
 
 /** 需要落 v2 账本的流水（world.ts 在事务成功后追加）。 */
@@ -352,7 +364,7 @@ export function startCareerExam(state: LifeState, major: string, level: CareerCe
   if (busy) return withNotes(notes, fail(busy));
   const c = ensureDlcCareerState(state, nowMs);
   const cert = c.certs[major];
-  const today = careerDayKey(nowMs);
+  const today = resolveCareerDayKey(nowMs, opts, state);
   // 自动判定考试类型：宽限期 → 补考；正式且进入 7 天复核窗口 → 复核；其余 → 首考。
   let kind: CareerActiveExam['examKind'];
   let fee: number;
@@ -790,12 +802,16 @@ export function settleDlcCareerAt(state: LifeState, now: Date, opts: CareerOptio
   // 离线补结先在实际收工日增加疲劳，再扣后续自然日，避免晚登录少恢复。
   const due = c.activeShift?.phase === 'working' ? c.activeShift.baseEndsAtMs
     : c.activeShift?.phase === 'overtime' ? c.activeShift.overtimeEndsAtMs : c.partTime.activeOffer?.endsAtMs;
-  settleFatigue(c, careerDayKey(Math.min(nowMs, due ?? nowMs)));
+  const nowDayKey = resolveCareerDayKey(nowMs, opts, state);
+  const dueDayKey = due && due < nowMs
+    ? resolveCareerDayKey(due, undefined, state)
+    : nowDayKey;
+  settleFatigue(c, dueDayKey);
   settleExam(state, c, nowMs, rng, notes);
   settleCerts(c, nowMs, notes);
   settleShift(state, c, nowMs, rng, notes);
   settlePartTime(state, c, nowMs, notes);
-  if (due && due < nowMs) settleFatigue(c, careerDayKey(nowMs));
+  if (due && due < nowMs) settleFatigue(c, nowDayKey);
   if (!c.activeShift && !c.activeExam && !c.partTime.activeOffer) releaseLease(state);
   return notes;
 }
@@ -869,7 +885,7 @@ export function quoteCareerShift(state: LifeState, spec: CareerMajorSpec, tpl: C
   const major = spec.id;
   const shiftId = tpl.id;
   const nowMs = now.getTime();
-  const today = careerDayKey(nowMs);
+  const today = resolveCareerDayKey(nowMs, opts, state);
   const access = careerShiftAccess(state, major, tpl);
   const tools = (c?.tools.equippedByMajor[major] ?? []).map(toolOf).filter((t): t is CareerToolSpec => t?.major === major && !!c?.tools.ownedIds.includes(t.id));
   const effectiveMinutes = Math.round(tpl.minutes * tools.reduce((n, t) => n * t.minutesMult, 1));
@@ -925,8 +941,8 @@ export function startCareerShift(state: LifeState, major: string, shiftId: strin
   });
 }
 
-function quoteOvertime(state: LifeState, shift: CareerActiveShift, minutes: number, now: Date, ext?: AdvanceExt) {
-  const fatigue = fatigueOf(state.dlcCareer!, shift.major, careerDayKey(now.getTime()));
+function quoteOvertime(state: LifeState, shift: CareerActiveShift, minutes: number, now: Date, ext?: AdvanceExt, dayKey?: string) {
+  const fatigue = fatigueOf(state.dlcCareer!, shift.major, resolveCareerDayKey(now.getTime(), { dayKey }, state));
   const work = burden(state, now, minutes, round2(OVERTIME.energyPerHour * minutes / 60), ext);
   const pay = overtimePay(shift, minutes, fatigue);
   const blocked = isBusy(state, now, { allowDutyBreak: true }) ? '正在休息或做别的事，结束后若仍在工间休整可再试。'
@@ -939,7 +955,8 @@ function quoteOvertime(state: LifeState, shift: CareerActiveShift, minutes: numb
 export function startCareerOvertime(state: LifeState, minutes: number, now: Date, opts: CareerOptions = {}): CareerActionResult {
   const nowMs = now.getTime();
   const notes = settleDlcCareerAt(state, now, opts);
-  if (isPaidLeaveDay(state, careerDayKey(nowMs))) return withNotes(notes, fail('今天是带薪休假日，不能续班。'));
+  const today = resolveCareerDayKey(nowMs, opts, state);
+  if (isPaidLeaveDay(state, today)) return withNotes(notes, fail('今天是带薪休假日，不能续班。'));
   const shift = state.dlcCareer?.activeShift;
   if (!shift || shift.phase !== 'duty_break') return withNotes(notes, fail('现在不在值守班的工间休整里，不能续班。'));
   const issue = careerQuoteIssue(shift);
@@ -947,7 +964,7 @@ export function startCareerOvertime(state: LifeState, minutes: number, now: Date
   if (!Number.isInteger(minutes) || minutes < OVERTIME.min || minutes > OVERTIME.max) {
     return withNotes(notes, fail(`续班时长要在 ${OVERTIME.min}–${OVERTIME.max} 分钟之间。`));
   }
-  const quote = quoteOvertime(state, shift, minutes, now, opts.ext);
+  const quote = quoteOvertime(state, shift, minutes, now, opts.ext, today);
   if (quote.blocked) return withNotes(notes, fail(quote.blocked));
   debitOpeningEnergy(state, quote.work.direct);
   shift.overtimeStartFatigue = quote.fatigue;
@@ -1165,8 +1182,11 @@ export function applyUnifiedPaidLeave(
 ): PaidLeaveResult & { notes?: CareerNote[]; ledger?: CareerActionResult['ledger'] } {
   const nowMs = now.getTime();
   const dlcEnabled = Boolean(opts.dlcCareerAcademyEnabled);
-  const notes = dlcEnabled && state.dlcCareer ? settleDlcCareerAt(state, now, opts.careerOpts ?? {}) : [];
-  const today = opts.dayKey && /^\d{4}-\d{2}-\d{2}$/.test(opts.dayKey) ? opts.dayKey : careerDayKey(nowMs);
+  const today = opts.dayKey && /^\d{4}-\d{2}-\d{2}$/.test(opts.dayKey)
+    ? opts.dayKey
+    : resolveCareerDayKey(nowMs, opts.careerOpts, state);
+  const effectiveCareerOpts: CareerOptions = { ...(opts.careerOpts ?? {}), dayKey: today };
+  const notes = dlcEnabled && state.dlcCareer ? settleDlcCareerAt(state, now, effectiveCareerOpts) : [];
   const monthKey = today.slice(0, 7);
 
   let academy: PaidLeaveAcademyAdapter | undefined;
@@ -1182,10 +1202,20 @@ export function applyUnifiedPaidLeave(
       ? (leaveEligible(c, pref, monthKey, nowMs) ? pref : null)
       : (CAREER_LAUNCH_MAJORS.find((m) => leaveEligible(c, m, monthKey, nowMs)) ?? null);
     let rejectReason = '';
+    let downgradeNote = '';
     if (tierCap === 0 || boostUsed >= tierCap || boostUsed >= 5) {
       rejectReason = `本月的带薪休整额度不够了（资质点 ${quota.points}，每月 ${quota.days} 天，已休 ${boostUsed} 天）。`;
+      if (opts.fromCareerTool || pref) {
+        downgradeNote = `本月学院休整增益次数已满（资质点 ${quota.points}，每月 ${quota.days} 次，已用 ${boostUsed} 次）`;
+      }
     } else if (!eligibleMajor) {
       rejectReason = '请带薪休整需要对应专业的正式资格，并且本月已完成至少 1 个该专业正式班，或资格已持有 ≥7 天且本专业工龄 ≥5 天。';
+      if (pref) {
+        const prefLabel = majorLabel(pref);
+        downgradeNote = `所选专业「${prefLabel}」暂未满足学院休整条件：须持该专业正式资格，且本月已完成至少 1 个正式班或资格已持有 ≥7 天且本专业工龄 ≥5 天`;
+      } else if (opts.fromCareerTool) {
+        downgradeNote = '暂无满足学院休整条件的专业（须持正式资格且本月已完成至少 1 个正式班，或资格已持有 ≥7 天且本专业工龄 ≥5 天）';
+      }
     }
     academy = {
       enabled: true,
@@ -1195,6 +1225,7 @@ export function applyUnifiedPaidLeave(
       eligibleMajorLabel: eligibleMajor ? majorLabel(eligibleMajor) : undefined,
       fallbackPay: LEAVE.pay,
       rejectReason,
+      ...(downgradeNote ? { downgradeNote } : {}),
       applyBoost: (day: string, mKey: string, ms: number) => {
         if (!eligibleMajor) return;
         const prevUsedByMajor = c.leave.monthKey === mKey ? c.leave.usedByMajor : {};
@@ -1205,7 +1236,7 @@ export function applyUnifiedPaidLeave(
           leaveDays: Array.from(new Set([...c.leave.leaveDays, day])).sort().slice(-40),
           activeMajorKey: eligibleMajor,
         };
-        c.fatigue.byMajor[eligibleMajor] = clamp100(fatigueOf(c, eligibleMajor) - LEAVE.fatigue);
+        c.fatigue.byMajor[eligibleMajor] = clamp100(fatigueOf(c, eligibleMajor, day) - LEAVE.fatigue);
         state.vitals.energy = clamp100(state.vitals.energy + LEAVE.energy);
         state.moodlets = state.moodlets.filter((m) => m.id !== `m-career-leave-${day}`);
         state.moodlets.push({
@@ -1226,6 +1257,7 @@ export function applyUnifiedPaidLeave(
       eligibleMajor: null,
       fallbackPay: LEAVE.pay,
       rejectReason: `本月的带薪休整额度不够了（资质点 ${quota.points}，每月 ${quota.days} 天，已休 0 天）。`,
+      downgradeNote: `当前资质点 ${quota.points}，尚未解锁学院休整增益`,
       applyBoost: () => {},
     };
   }
@@ -1254,6 +1286,8 @@ export function applyUnifiedPaidLeave(
 /** 带薪休整（统一走 8 天带薪休假核心逻辑，优先将传入专业作为学院休整增益归属）。 */
 export function takeCareerLeave(state: LifeState, major: string, now: Date, opts: CareerOptions = {}): CareerActionResult {
   const res = applyUnifiedPaidLeave(state, now, {
+    dayKey: opts.dayKey,
+    phase: opts.phase,
     dlcCareerAcademyEnabled: true,
     preferredMajor: major,
     fromCareerTool: true,
@@ -1285,7 +1319,7 @@ export function startCareerPartTime(state: LifeState, offerId: string, now: Date
   const notes = settleDlcCareerAt(state, now, opts);
   const busy = careerBusyReason(state, now, '做兼职');
   if (busy) return withNotes(notes, fail(busy));
-  const today = careerDayKey(nowMs);
+  const today = resolveCareerDayKey(nowMs, opts, state);
   if (isPaidLeaveDay(state, today)) return withNotes(notes, fail('今天是带薪休假日，不能接兼职。'));
   const offer = careerPartTimeBoard(today).find((t) => t.id === offerId);
   if (!offer) return withNotes(notes, fail('今天的兼职板没有这一单，零点会翻新。'));
@@ -1327,7 +1361,7 @@ export interface CareerBoard {
 export function buildCareerBoard(state: LifeState, now: Date, opts: CareerOptions = {}): CareerBoard {
   const nowMs = now.getTime();
   const c = state.dlcCareer;
-  const today = careerDayKey(nowMs);
+  const today = resolveCareerDayKey(nowMs, opts, state);
   const tips: string[] = [];
   const lines = [`【三期执业体系】自有资金 ¥${round2(state.money.ownCash ?? 0)} · 精力 ${Math.round(state.vitals.energy)} · 今日出工名额 ${state.job.lastAt === today ? '已用' : '可用'}`];
   const current: string[] = [];
@@ -1495,7 +1529,7 @@ export function buildCareerBoard(state: LifeState, now: Date, opts: CareerOption
 export function buildCareerAcademySummary(state: LifeState, now: Date, opts: CareerOptions = {}): string {
   const board = buildCareerBoard(state, now, opts);
   const c = state.dlcCareer;
-  const today = careerDayKey(now.getTime());
+  const today = resolveCareerDayKey(now.getTime(), opts, state);
   const certs = CAREER_MAJOR_SPECS.map((spec) => {
     const cert = c?.certs[spec.id];
     return cert?.level && cert.status !== 'unlicensed' ? `${spec.label}${LEVEL_LABEL[cert.level]}${STATUS_LABEL[cert.status]}` : null;

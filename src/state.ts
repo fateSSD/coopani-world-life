@@ -259,7 +259,7 @@ import {
 import { normPendingReceiptRecords, type TerminalReceiptRecord } from './pending-receipts.ts';
 import { readBankHistory, type BankHold } from './bank-review.ts';
 import {
-  emptySchedule, normalizeCompletedActivities, normalizeScheduleFor, recordCompletedActivity, stampActivityZone,
+  dateKeyForInstantInZone, emptySchedule, normalizeCompletedActivities, normalizeScheduleFor, recordCompletedActivity, stampActivityZone,
   type CompletedActivity, type CompletedCategory, type ScheduleState,
 } from './schedule.ts';
 export {
@@ -3375,7 +3375,16 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     echoedWants: arr(s.echoedWants).filter((x) => typeof x === 'string').slice(-40),
     street: typeof s.street === 'string' ? s.street : '',
     home,
-    job: mergeLegacyPaidLeave(normJob(s.job), dlcCareer, localDateKey(now)),
+    job: mergeLegacyPaidLeave(
+      normJob(s.job),
+      dlcCareer,
+      dateKeyForInstantInZone(
+        now,
+        (typeof (s as Partial<LifeState>).lastKnownTimezone === 'string' && (s as Partial<LifeState>).lastKnownTimezone!.trim())
+          || (typeof (s as Partial<LifeState>).homeTimezone === 'string' && (s as Partial<LifeState>).homeTimezone!.trim())
+          || undefined,
+      ),
+    ),
     money,
     /* 两种时候要补：一条目标都没有了，或者住房目标刚被剔掉；手动删过则绝不复活。 */
     goals: (!suppressAutoHomeGoal && (goals.length === 0 || refillHome)) ? [...goals, ...fallbackGoal()] : goals,
@@ -6232,7 +6241,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               state.fitness = Math.min(FITNESS_MAX, state.fitness + rawFitGain * streetGainFactor(workMods, 'fit') * activeMood.fitMult * fitGainMult);
             }
             if (def?.streakTag) {
-              const workDay = localDateKey(endAt);
+              const workDay = isValidDayKey(actTask.workStartedDay)
+                ? actTask.workStartedDay
+                : dateKeyForInstantInZone(endAt, actTask.timezone || state.lastKnownTimezone || state.homeTimezone || undefined);
               const dObj = new Date(`${workDay}T12:00:00Z`);
               dObj.setUTCDate(dObj.getUTCDate() - 1);
               const prevDay = dObj.toISOString().slice(0, 10);
@@ -6355,10 +6366,11 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               state.jobCycleProgress = state.jobCycleProgress ?? {};
               state.jobCycleLastAwarded = state.jobCycleLastAwarded ?? {};
               const endMs = endAt.getTime();
-              const awardDayKey = localDateKey(endAt);
+              const workZone = actTask.timezone || state.lastKnownTimezone || state.homeTimezone || undefined;
+              const awardDayKey = dateKeyForInstantInZone(endAt, workZone);
               const workDayKey = isValidDayKey(actTask.workStartedDay)
                 ? actTask.workStartedDay
-                : localDateKey(new Date(aFrom));
+                : dateKeyForInstantInZone(new Date(aFrom), workZone);
               const lastAward = state.jobCycleLastAwarded[spec.groupKey];
               if (!(lastAward && lastAward.workDayKey === workDayKey)) {
                 const rawPrev = state.jobCycleProgress[spec.groupKey];
@@ -6450,7 +6462,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             const stdGross = Math.max(0, Math.round(Math.round(actTask.workPay ?? 0) * street));
             const stdAfterRental = workIncome(stdGross, actTask.workSharedRental?.fee ?? 0).earned;
             const standardNetPay = Math.max(0, Math.round(stdAfterRental - matPaid));
-            const baselineDay = isValidDayKey(actTask.workStartedDay) ? actTask.workStartedDay : localDateKey(endAt);
+            const baselineDay = isValidDayKey(actTask.workStartedDay)
+              ? actTask.workStartedDay
+              : dateKeyForInstantInZone(endAt, actTask.timezone || state.lastKnownTimezone || state.homeTimezone || undefined);
             const isPureDestinationGig = def.place === 'destination' && !(def.cities && def.cities.length > 0);
             recordCompletedWorkBaseline(state, {
               dayKey: baselineDay,
@@ -7616,7 +7630,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
 
   /* 旅途期间对已过期的工作周期奖金做温柔清零（零扣分惩罚）。 */
   if (inTripNow && state.jobCycleProgress) {
-    const tripTodayKey = localDateKey(now);
+    const tripTodayKey = dateKeyForInstantInZone(now, state.lastKnownTimezone || state.homeTimezone || undefined);
     for (const [gKey, entry] of Object.entries(state.jobCycleProgress)) {
       const resolved = resolveJobCycleEntry(gKey, entry, jobCycleSpecByGroupKey(gKey, ext?.extraJobs)?.spec ?? null);
       if (evaluateCycleWindow(resolved, tripTodayKey).expired) delete state.jobCycleProgress[gKey];
@@ -7642,7 +7656,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     hasHangover: state.conditions.some((c) => c.id === 'hangover'),
     hasInjury: state.conditions.some((c) => c.id === 'injury'),
     hasSleepDeprived: state.conditions.some((c) => c.id === 'sleep_deprived'),
-    workedToday: state.job.lastAt === localDateKey(now),
+    workedToday: state.job.lastAt === dateKeyForInstantInZone(now, state.lastKnownTimezone || state.homeTimezone || undefined),
     certsCount: state.job.certs.length,
     inTrip: inTripNow,
     traveling: ext?.phase === 'traveling',
@@ -9120,6 +9134,7 @@ export function applyWork(
   strictHome?: boolean,
   wakeHm?: string,
   townBuffs?: Record<string, number>,
+  dayKey?: string,
 ): WorkResult {
   if (isBusy(state, now)) {
     return {
@@ -9140,7 +9155,9 @@ export function applyWork(
       vitals: state.vitals,
     };
   }
-  const day = localDateKey(now);
+  const day = dayKey && isValidDayKey(dayKey)
+    ? dayKey
+    : dateKeyForInstantInZone(now, state.lastKnownTimezone || state.homeTimezone || undefined);
   if (isPaidLeaveDay(state, day)) {
     return {
       ok: false,
@@ -9515,6 +9532,8 @@ export interface PaidLeaveAcademyAdapter {
   eligibleMajorLabel?: string;
   fallbackPay: number;
   rejectReason?: string;
+  /** 传入不达标专业或增益额满而降级为普通带薪假时，向模型说明未触发学院增益的具体原因。 */
+  downgradeNote?: string;
   applyBoost: (today: string, monthKey: string, nowMs: number) => void;
 }
 
@@ -9668,8 +9687,9 @@ export function applyPaidLeave(
     fromCareerTool?: boolean;
   },
 ): PaidLeaveResult {
-  const hostDay = localDateKey(now);
-  const today = opts?.dayKey && isValidDayKey(opts.dayKey) ? opts.dayKey : hostDay;
+  const today = opts?.dayKey && isValidDayKey(opts.dayKey)
+    ? opts.dayKey
+    : dateKeyForInstantInZone(now, state.lastKnownTimezone || state.homeTimezone || undefined);
   const monthKey = today.slice(0, 7);
   const stats = getPaidLeaveMonthStats(state, today);
   const reject = (reason: string): PaidLeaveResult => ({
@@ -9699,15 +9719,15 @@ export function applyPaidLeave(
   if (sickR) {
     return reject(`${sickR}生病静养期间请安心养病，不消耗本月带薪假额度。`);
   }
-  if (isPaidLeaveDay(state, today) || isPaidLeaveDay(state, hostDay)) {
+  if (isPaidLeaveDay(state, today)) {
     return reject('今天已经是带薪休假日了，不能重复请假。');
   }
   const partDoneToday = Boolean(
     state.dlcCareer?.partTime
-    && (state.dlcCareer.partTime.dateKey === today || state.dlcCareer.partTime.dateKey === hostDay)
+    && state.dlcCareer.partTime.dateKey === today
     && (state.dlcCareer.partTime.completedIds.length > 0 || Boolean(state.dlcCareer.partTime.activeOffer)),
   );
-  if (state.job.lastAt === today || state.job.lastAt === hostDay || partDoneToday) {
+  if (state.job.lastAt === today || partDoneToday) {
     return reject('今天已经出过正式班或做过兼职，不能再请带薪休假。');
   }
   if (stats.used >= PAID_LEAVE_MONTHLY_LIMIT) {
@@ -9793,7 +9813,9 @@ export function applyPaidLeave(
   const cycleHint = extendedCycleKeys.length > 0 ? '活跃周期奖励截止日已自动顺延 1 天（不断档）。' : '';
   const boostHint = academyCanBoost && academy?.eligibleMajorLabel
     ? `同时触发「${academy.eligibleMajorLabel}」学院休整增益（疲劳 −25、精力 +20、6 小时好心情，本月学院增益 ${nextBoostUsed}/${academy.tierCap} 次）。`
-    : '已添 6 小时轻松好心情。';
+    : (academy?.downgradeNote
+      ? `未触发学院休整增益（${academy.downgradeNote}），已按普通带薪假结算并添 6 小时轻松好心情。`
+      : '已添 6 小时轻松好心情。');
   const baseHint = baseStatus.valid && baseStatus.baseline
     ? `按近 30 天最近完班「${baseStatus.baseline.jobName}」（${baseStatus.baseline.dayKey}）标准净日薪核算`
     : '按职业学院保底定额核算';

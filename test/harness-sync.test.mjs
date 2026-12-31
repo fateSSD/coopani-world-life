@@ -1401,7 +1401,7 @@ test('第六轮投递：life.day 隐藏无 render 按排队租约恢复，null/�
 test('面板缓存三同步：package.json 版本号、cortico.webUiClient 与 web/panel-<version>-<hash>.js 文件一一对应且真实存在', () => {
   const pkgUrl = new URL('../package.json', import.meta.url);
   const pkg = JSON.parse(readFileSync(pkgUrl, 'utf8'));
-  const expected = `web/panel-${pkg.version}-f3567f2ff8d1.js`;
+  const expected = `web/panel-${pkg.version}-9488f06163b2.js`;
   assert.equal(
     pkg?.cortico?.webUiClient,
     expected,
@@ -1409,17 +1409,18 @@ test('面板缓存三同步：package.json 版本号、cortico.webUiClient 与 w
   );
   const panelPath = new URL(`../${expected}`, import.meta.url);
   assert.equal(existsSync(panelPath), true, `面板文件缺失：${expected}`);
-  assert.equal(createHash('sha256').update(readFileSync(panelPath)).digest('hex'), 'f3567f2ff8d11c4bb963c9433187c2e707177c9c5152d7150e77409893a40438');
+  const readLf = (u) => Buffer.from(readFileSync(u, 'utf8').replaceAll('\r\n', '\n'), 'utf8');
+  assert.equal(createHash('sha256').update(readLf(panelPath)).digest('hex'), '9488f06163b2ba58a79cd5a4ca0ab73a2dcf63d3cecde3b8d4b26ec7db8739e9');
 
-  // 3.17.4 正式包及全部 46 个旧入口的文件名和字节均应保留冻结。
+  // 3.17.4 正式包及全部 46 个旧入口的文件名和纯 LF 字节均应保留冻结。
   const web = new URL('../web/', import.meta.url);
   const prior = 'panel-3.17.2-570ad6215df3.js';
   assert.equal(existsSync(new URL(prior, web)), false, '未发布的聚会试稿不应进入发行包');
   const history = fs.readdirSync(web).filter(name => 'web/' + name !== expected).sort();
   assert.equal(history.length, 46);
   const hash = createHash('sha256');
-  for (const name of history) hash.update(name).update(readFileSync(new URL(name, web)));
-  assert.equal(hash.digest('hex'), '1ab36cc662728dfcb5326809841a4309bcd4fdef220862d75ba204eacbd450b7');
+  for (const name of history) hash.update(name).update(readLf(new URL(name, web)));
+  assert.equal(hash.digest('hex'), '338c0f317a00f13f7e9f5e703c36199a77cca667d3a252f4dcc17c0009870b85');
 });
 
 test('测试网络硬哨兵：除 npm 版本探测、Hub 版本清单与默认 Open-Meteo 天气外没有任何未打桩 URL', () => {

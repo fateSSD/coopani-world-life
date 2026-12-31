@@ -1,14 +1,20 @@
 /**
- * 单 290 专项回归：
+ * 单 290 专项回归（含 R1 盲审返修跨时区红队用例与 P2 回归）：
  * 1. 奈良（nara）第 268 城标签、2 条专属伴手礼（592 -> 594）与 inferStallCategory 强守卫；
- * 2. 《模拟鱼生》月度 8 天带薪休假 / 双休日全边界单测（连休、换岗/早退/兼职不改基准、
+ * 2. 《模拟鱼生》月度 8 天带薪休假 / 双休日全边界单测（连休、换岗/早退/取消/兼职/请假不改基准、
  *    DLC3 core-intense 折算 core-normal、外地低薪短活不覆盖高薪常驻基准、30 天过期与 DLC3 ¥200 保底、
  *    在家与旅途放行、生病静养拦截、当日双向互斥、周期奖顺延 +1 天幂等、DLC3 共享 8 天池与老档无损迁移、
- *    跨自然月归零、正面情绪 <= +10 封顶与 ownCash/paid_leave 账本不直发鲸）。
+ *    跨自然月归零、正面情绪 <= +10 封顶与 ownCash/paid_leave 账本不直发鲸）；
+ * 3. R1 跨时区红队（L-P0-1 / L-P1-1 / L-P1-2）：
+ *    - 纽约旅途（America/New_York）跨日界同分钟 leave -> work 锁死；
+ *    - 奈良旅途（Asia/Tokyo）跨日界同分钟 leave -> work 锁死；
+ *    - 奈良旅途（Asia/Tokyo）跨日界同分钟 leave -> take_leave / part_time / start_shift / overtime 全锁死；
+ *    - 奈良旅途（Asia/Tokyo）周六 11:00 JST -> 周日 07:30 JST（同一 UTC 日）连休两天 100% 通过；
+ * 4. R1 P2 顺修校验（L-P2-1 / L-P2-2 / L-P2-3 / L-P2-4）。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CITY_TAGS, CITY_TAGS_COUNT, cityTagOf } from '../src/city-tags.ts';
@@ -16,7 +22,7 @@ import { CITY_SPECIALTIES, specialtiesForCity } from '../src/town-life.ts';
 import { inferStallCategory } from '../src/farm.ts';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld } from '../src/world.ts';
-import { JOBS, quoteJobPay, addCalendarDays, localDayEndExclusiveMs } from '../src/jobs.ts';
+import { JOBS, quoteJobPay, localDayEndExclusiveMs } from '../src/jobs.ts';
 import {
   PAID_LEAVE_MONTHLY_LIMIT,
   advance,
@@ -36,7 +42,6 @@ import {
   buildPaidLeaveView,
   careerPartTimeBoard,
   careerStandardNetPay,
-  endCareerShift,
   settleDlcCareerAt,
   startCareerOvertime,
   startCareerPartTime,
@@ -54,9 +59,26 @@ const noopHost = {
   drainPendingEvents: async () => [],
 };
 
-function mkWorld(t, nowIso = '2026-12-26T10:00:00+08:00', extraCfg = {}) {
+function writeJourneySnapshot(dir, nowIso, { phase = 'home', cityId = 'shanghai', cityName = '上海', timezone = 'Asia/Shanghai', country = 'CN', homeId = 'shanghai', homeName = '上海', tripId = '' } = {}) {
+  const payload = {
+    v: 2,
+    updatedAt: nowIso,
+    phase,
+    home: { id: homeId, name: homeName },
+    city: { id: cityId, name: cityName, timezone, country },
+    clock: { worldNow: nowIso, speed: 1 },
+    ...(tripId ? { tripId } : {}),
+  };
+  writeFileSync(join(dir, 'journey-public.json'), JSON.stringify(payload, null, 2), 'utf8');
+}
+
+function mkWorld(t, nowIso = '2026-12-26T10:00:00+08:00', extraCfg = {}, journeySpec = null) {
   const dir = mkdtempSync(join(tmpdir(), 'life-290-'));
   let nowMs = Date.parse(nowIso);
+  let curJourneySpec = journeySpec ? { ...journeySpec } : {
+    phase: 'home', cityId: 'shanghai', cityName: '上海', timezone: 'Asia/Shanghai', country: 'CN',
+  };
+  writeJourneySnapshot(dir, nowIso, curJourneySpec);
   const world = new LifeWorld({
     cfg: {
       ...LIFE_DEFAULTS(),
@@ -80,8 +102,20 @@ function mkWorld(t, nowIso = '2026-12-26T10:00:00+08:00', extraCfg = {}) {
     world,
     dir,
     tool,
-    setNow: (iso) => { nowMs = Date.parse(iso); },
-    advanceMs: (ms) => { nowMs += ms; },
+    setNow: (iso) => {
+      nowMs = Date.parse(iso);
+      writeJourneySnapshot(dir, iso, curJourneySpec);
+    },
+    setJourney: (spec, iso) => {
+      curJourneySpec = { ...curJourneySpec, ...spec };
+      const atIso = iso ?? new Date(nowMs).toISOString();
+      nowMs = Date.parse(atIso);
+      writeJourneySnapshot(dir, atIso, curJourneySpec);
+    },
+    advanceMs: (ms) => {
+      nowMs += ms;
+      writeJourneySnapshot(dir, new Date(nowMs).toISOString(), curJourneySpec);
+    },
     now: () => new Date(nowMs),
   };
 }
@@ -156,6 +190,8 @@ test('单 290-1：奈良城标签 268 城与 2 条专属伴手礼（594 条）�
 test('单 290-2：完整完班写入标准净日薪；连休周六日两天顺畅；换岗/早退/取消/兼职/请假本身不改基准；正面情绪 <= +10 且入 ownCash 不直发鲸', async (t) => {
   const { world, tool, setNow } = mkWorld(t, '2026-12-25T09:00:00+08:00');
   await world.start(noopHost);
+  world.state.homeTimezone = 'Asia/Shanghai';
+  world.state.lastKnownTimezone = 'Asia/Shanghai';
   Object.assign(world.state.money, { ownCash: 1000, allowanceCash: 500, cash: 1500 });
   world.state.home.monthly = 0;
   world.state.vitals.energy = 100;
@@ -256,6 +292,8 @@ test('单 290-2：完整完班写入标准净日薪；连休周六日两天顺�
 test('单 290-3：DLC3 core-intense 完班折算同专业 core-normal 标准净日薪；兼职完单不改基准', () => {
   const t0 = new Date('2026-12-20T09:00:00+08:00');
   const st = freshState(t0);
+  st.homeTimezone = 'Asia/Shanghai';
+  st.lastKnownTimezone = 'Asia/Shanghai';
   st.money = { ...st.money, ownCash: 2000, allowanceCash: 0, cash: 2000 };
   st.vitals.energy = 100;
   st.vitals.food = 100;
@@ -292,9 +330,11 @@ test('单 290-3：DLC3 core-intense 完班折算同专业 core-normal 标准净�
 /* 4. 外地低薪短活不覆盖常驻高薪基准；旅途放行 & 生病禁止               */
 /* ================================================================== */
 
-test('单 290-4：外地低薪短活不覆盖 30 天内高薪常驻基准；在家/staying/traveling 均放行；生病静养禁止请假不扣额度', async (t) => {
+test('单 290-4：外地低薪短活不覆盖 30 天内高薪常驻基准；在家/staying/traveling 均放行；生病静养禁止请假不扣额度', async () => {
   const t0 = new Date('2026-12-20T09:00:00+08:00');
   const st = freshState(t0);
+  st.homeTimezone = 'Asia/Shanghai';
+  st.lastKnownTimezone = 'Asia/Shanghai';
   st.money = { ...st.money, ownCash: 1000, allowanceCash: 0, cash: 1000 };
   st.vitals.energy = 100;
   st.vitals.food = 100;
@@ -347,6 +387,8 @@ test('单 290-4：外地低薪短活不覆盖 30 天内高薪常驻基准；在�
 test('单 290-5：30 天过期基础模式拒单，开启 DLC3 达标资格仍保底 ¥200；本体/带薪假/DLC3 正式班/续班/兼职双向互斥', () => {
   const today = new Date('2026-12-31T10:00:00+08:00');
   const stBase = freshState(today);
+  stBase.homeTimezone = 'Asia/Shanghai';
+  stBase.lastKnownTimezone = 'Asia/Shanghai';
   stBase.money = { ...stBase.money, ownCash: 500, allowanceCash: 0, cash: 500 };
   recordCompletedWorkBaseline(stBase, {
     dayKey: '2026-11-29', source: 'work', jobId: 'dishwasher', jobName: '洗碗工', standardNetPay: 100, place: 'home',
@@ -359,6 +401,8 @@ test('单 290-5：30 天过期基础模式拒单，开启 DLC3 达标资格仍�
 
   // 开启 DLC3 且达资质点（>=2 分）+ 防白嫖门槛 -> 即使基准过期仍保底 ¥200 + 学院增益
   const stDlc = freshState(today);
+  stDlc.homeTimezone = 'Asia/Shanghai';
+  stDlc.lastKnownTimezone = 'Asia/Shanghai';
   stDlc.money = { ...stDlc.money, ownCash: 500, allowanceCash: 0, cash: 500 };
   stDlc.vitals.energy = 60;
   recordCompletedWorkBaseline(stDlc, {
@@ -375,6 +419,8 @@ test('单 290-5：30 天过期基础模式拒单，开启 DLC3 达标资格仍�
 
   // 当日双向互斥：已请基础带薪假（非学院增益）同样锁死本体打工 + DLC3 正式班 + 续班 + 兼职
   const stLock = freshState(today);
+  stLock.homeTimezone = 'Asia/Shanghai';
+  stLock.lastKnownTimezone = 'Asia/Shanghai';
   stLock.money = { ...stLock.money, ownCash: 1000, allowanceCash: 0, cash: 1000 };
   stLock.vitals.energy = 100;
   stLock.gear = ['sewing'];
@@ -400,6 +446,8 @@ test('单 290-5：30 天过期基础模式拒单，开启 DLC3 达标资格仍�
 test('单 290-6：周期奖截止日顺延 +1 天且同日幂等（shiftsDone 不变）；老档 dlcCareer.leave 无损并入 8 天池不叠加；跨自然月归零', () => {
   const sat = new Date('2026-12-26T10:00:00+08:00');
   const st = freshState(sat);
+  st.homeTimezone = 'Asia/Shanghai';
+  st.lastKnownTimezone = 'Asia/Shanghai';
   st.money = { ...st.money, ownCash: 1000, allowanceCash: 0, cash: 1000 };
   st.job.certs = ['厨师证'];
   recordCompletedWorkBaseline(st, {
@@ -436,6 +484,8 @@ test('单 290-6：周期奖截止日顺延 +1 天且同日幂等（shiftsDone �
 
   // 老档迁移：已有 dlcCareer.leave 3 天（2026-12），normalize 后无损并入 8 天总池，仅剩 5 天（不叠加为 11 天）
   const legacyRaw = freshState(new Date('2026-12-10T10:00:00+08:00'));
+  legacyRaw.homeTimezone = 'Asia/Shanghai';
+  legacyRaw.lastKnownTimezone = 'Asia/Shanghai';
   const cLegacy = seedDlcCert(legacyRaw, 'craft', 'senior', Date.parse('2026-12-10T10:00:00+08:00'));
   seedDlcCert(legacyRaw, 'cooking', 'senior', Date.parse('2026-12-10T10:00:00+08:00'));
   cLegacy.leave = {
@@ -477,4 +527,197 @@ test('单 290-6：周期奖截止日顺延 +1 天且同日幂等（shiftsDone �
   assert.equal(rNextMonth.remainingThisMonth, PAID_LEAVE_MONTHLY_LIMIT - 1);
   assert.equal(rNextMonth.academyBoostApplied, true, '跨月后学院增益次数同步重置');
   assert.equal(rNextMonth.pay, 300, '有基础基准 ¥300 时与 ¥200 取高得 ¥300');
+});
+
+/* ================================================================== */
+/* 7. R1 跨时区红队 #1：纽约旅途跨日界同分钟 leave -> work 锁死         */
+/* ================================================================== */
+
+test('单 290-7（跨时区红队 #1）：上海主机跨日界 + 纽约旅途（2026-12-26 15:00 EST / 12-27 04:00 +08:00）同分钟 leave -> work 严格拦截', async (t) => {
+  // 2026-12-27T04:00:00+08:00 == 2026-12-26T20:00:00Z == 2026-12-26 15:00 America/New_York
+  const nyIso = '2026-12-27T04:00:00+08:00';
+  const { world, tool } = mkWorld(t, nyIso, {}, {
+    phase: 'staying', cityId: 'new_york', cityName: '纽约', timezone: 'America/New_York', country: 'US', tripId: 'trip-ny-1',
+  });
+  await world.start(noopHost);
+  world.state.home.monthly = 0;
+  Object.assign(world.state.money, { ownCash: 1000, allowanceCash: 0, cash: 1000 });
+  world.state.vitals.energy = 100;
+  world.state.vitals.food = 100;
+  const destJob = JOBS.find((j) => j.place === 'destination' && !(j.cities && j.cities.length > 0));
+  assert.ok(destJob);
+  world.state.job.id = destJob.id;
+  world.state.job.what = destJob.name;
+  recordCompletedWorkBaseline(world.state, {
+    dayKey: '2026-12-24', source: 'work', jobId: 'chef_commis', jobName: '厨师', standardNetPay: 300, place: 'home',
+  });
+
+  const leaveRes = await tool('life_work', { action: 'leave' });
+  assert.equal(leaveRes.ok, true, leaveRes.text);
+  assert.equal(world.state.money.ownCash, 1300);
+  assert.equal(world.state.job.lastAt, '2026-12-26', '应按纽约当地自然日 2026-12-26 落盘');
+  assert.deepEqual(world.state.job.paidLeave?.days, ['2026-12-26']);
+
+  // 同分钟立刻调 life_work(action="work")：必须被拦截且不开工不发钱
+  const workRes = await tool('life_work', { action: 'work', what: destJob.name });
+  assert.match(workRes.text, /带薪假|已经请过/);
+  assert.equal(world.state.activity, null, '拦截后不得开启工作读条');
+  assert.equal(world.state.money.ownCash, 1300, '拦截后不得额外入账');
+  assert.match(world.envPromptVars()['life.who'], /今日带薪假/, 'life.who 须按宠物当地钟显示今日带薪假');
+});
+
+/* ================================================================== */
+/* 8. R1 跨时区红队 #2：UTC + 奈良旅途跨日界同分钟 leave -> work 锁死   */
+/* ================================================================== */
+
+test('单 290-8（跨时区红队 #2）：UTC 主机 + 奈良旅途（2026-12-26T22:30:00Z = 2026-12-27 07:30 JST）同分钟 leave -> work 严格拦截', async (t) => {
+  const naraIso = '2026-12-26T22:30:00Z';
+  const { world, tool } = mkWorld(t, naraIso, {}, {
+    phase: 'staying', cityId: 'nara', cityName: '奈良', timezone: 'Asia/Tokyo', country: 'JP', tripId: 'trip-nara-1',
+  });
+  await world.start(noopHost);
+  world.state.home.monthly = 0;
+  Object.assign(world.state.money, { ownCash: 1000, allowanceCash: 0, cash: 1000 });
+  world.state.vitals.energy = 100;
+  world.state.vitals.food = 100;
+  const destJob = JOBS.find((j) => j.place === 'destination' && !(j.cities && j.cities.length > 0));
+  assert.ok(destJob);
+  world.state.job.id = destJob.id;
+  world.state.job.what = destJob.name;
+  recordCompletedWorkBaseline(world.state, {
+    dayKey: '2026-12-25', source: 'work', jobId: 'chef_commis', jobName: '厨师', standardNetPay: 300, place: 'home',
+  });
+
+  const leaveRes = await tool('life_work', { action: 'leave' });
+  assert.equal(leaveRes.ok, true, leaveRes.text);
+  assert.equal(world.state.money.ownCash, 1300);
+  assert.equal(world.state.job.lastAt, '2026-12-27', '应按奈良当地自然日 2026-12-27 落盘');
+  assert.deepEqual(world.state.job.paidLeave?.days, ['2026-12-27']);
+
+  const workRes = await tool('life_work', { action: 'work', what: destJob.name });
+  assert.match(workRes.text, /带薪假|已经请过/);
+  assert.equal(world.state.activity, null);
+  assert.equal(world.state.money.ownCash, 1300);
+});
+
+/* ================================================================== */
+/* 9. R1 跨时区红队 #3：UTC + 奈良旅途同分钟 leave -> DLC3 全入口锁死   */
+/* ================================================================== */
+
+test('单 290-9（跨时区红队 #3）：UTC + 奈良旅途（2026-12-26T22:30:00Z = 12-27 07:30 JST）同分钟 leave -> take_leave/part_time/start_shift/overtime 全部拦截', async (t) => {
+  const naraIso = '2026-12-26T22:30:00Z';
+  const { world, tool, now } = mkWorld(t, naraIso, { dlcCareerAcademyEnabled: true }, {
+    phase: 'staying', cityId: 'nara', cityName: '奈良', timezone: 'Asia/Tokyo', country: 'JP', tripId: 'trip-nara-2',
+  });
+  await world.start(noopHost);
+  world.state.home.monthly = 0;
+  Object.assign(world.state.money, { ownCash: 1000, allowanceCash: 0, cash: 1000 });
+  world.state.vitals.energy = 100;
+  world.state.vitals.food = 100;
+  world.state.gear = ['sewing'];
+  seedDlcCert(world.state, 'craft', 'senior', Date.parse(naraIso));
+  recordCompletedWorkBaseline(world.state, {
+    dayKey: '2026-12-25', source: 'work', jobId: 'chef_commis', jobName: '厨师', standardNetPay: 300, place: 'home',
+  });
+
+  // 先走 life_work(leave) 领当日假薪（¥300，落盘 2026-12-27）
+  const leaveRes = await tool('life_work', { action: 'leave' });
+  assert.equal(leaveRes.ok, true, leaveRes.text);
+  assert.equal(world.state.money.ownCash, 1300);
+  assert.deepEqual(world.state.job.paidLeave?.days, ['2026-12-27']);
+
+  // 1) 同分钟 life_career(take_leave) 必须被拦截，不得双领 ¥300 -> ¥600
+  const careerLeaveRes = await tool('life_career', { action: 'take_leave', major: 'craft' });
+  assert.match(careerLeaveRes.text, /带薪休假|带薪假|不能重复请假/);
+  assert.equal(world.state.money.ownCash, 1300, '严禁同分钟双领假薪');
+
+  // 2) 同分钟 life_career(part_time) 必须被拦截
+  const ptOffer = careerPartTimeBoard('2026-12-27')[0];
+  const ptRes = await tool('life_career', { action: 'part_time', offerId: ptOffer.id });
+  assert.match(ptRes.text, /带薪假|休假|休整|无法接兼职/);
+  assert.equal(world.state.dlcCareer?.activePartTime ?? null, null, '拦截后不得开启兼职');
+
+  // 3) 同分钟 life_career(start_shift) 必须被拦截
+  const shiftRes = await tool('life_career', { action: 'start_shift', major: 'craft', shiftId: 'craft-unlicensed-odd' });
+  assert.match(shiftRes.text, /带薪假|休假|休整/);
+  assert.equal(world.state.dlcCareer?.activeShift ?? null, null, '拦截后不得开启正式班');
+
+  // 4) 同分钟 startCareerOvertime（传入宠物当地 dayKey）同样拦截
+  const otRes = startCareerOvertime(world.state, 60, now(), { dayKey: '2026-12-27', rng: () => 0.5 });
+  assert.equal(otRes.ok, false);
+  assert.equal(world.state.money.ownCash, 1300);
+});
+
+/* ================================================================== */
+/* 10. R1 跨时区红队 #4：UTC + 奈良旅途周六 11:00 JST -> 周日 07:30 JST 连休 */
+/* ================================================================== */
+
+test('单 290-10（跨时区红队 #4）：UTC + 奈良旅途周六 11:00 JST -> 周日 07:30 JST（同一 UTC 日 12-26）连休两天 100% 通过', async (t) => {
+  const satJstIso = '2026-12-26T02:00:00Z'; // 2026-12-26 11:00 JST（周六）
+  const sunJstIso = '2026-12-26T22:30:00Z'; // 2026-12-27 07:30 JST（周日，但 UTC 仍是 2026-12-26！）
+  const { world, tool, setNow } = mkWorld(t, satJstIso, {}, {
+    phase: 'staying', cityId: 'nara', cityName: '奈良', timezone: 'Asia/Tokyo', country: 'JP', tripId: 'trip-nara-weekend',
+  });
+  await world.start(noopHost);
+  world.state.home.monthly = 0;
+  Object.assign(world.state.money, { ownCash: 1000, allowanceCash: 0, cash: 1000 });
+  world.state.vitals.energy = 80;
+  world.state.vitals.food = 80;
+  recordCompletedWorkBaseline(world.state, {
+    dayKey: '2026-12-25', source: 'work', jobId: 'chef_commis', jobName: '厨师', standardNetPay: 300, place: 'home',
+  });
+
+  // 周六 11:00 JST 请假
+  const rSat = await tool('life_work', { action: 'leave' });
+  assert.equal(rSat.ok, true, rSat.text);
+  assert.equal(world.state.money.ownCash, 1300);
+  assert.deepEqual(world.state.job.paidLeave?.days, ['2026-12-26']);
+
+  // 周日 07:30 JST（22:30Z）连休次日：严禁被 UTC hostDay (2026-12-26) 误拦截！
+  setNow(sunJstIso);
+  const rSun = await tool('life_work', { action: 'leave' });
+  assert.equal(rSun.ok, true, `周日 07:30 JST 连休次日不得被 hostDay 误拦截：${rSun.text}`);
+  assert.equal(world.state.money.ownCash, 1600);
+  assert.deepEqual(world.state.job.paidLeave?.days, ['2026-12-26', '2026-12-27']);
+});
+
+/* ================================================================== */
+/* 11. R1 P2 顺修校验：降级原因文案、休假日 switchForTomorrow 文案与 phase 透传 */
+/* ================================================================== */
+
+test('单 290-11（R1 P2 顺修）：不达标专业降级说明、休假日切常做职业不误报已出工、toolCareer 透传 phase', async (t) => {
+  // L-P2-1 & L-P2-3(phase): 奈良旅途 staying 下调 life_career(take_leave, major='craft')，craft 仅初级 1 分不达学院增益门槛 -> 降级为普通带薪假并写明原因
+  const tIso = '2026-12-26T02:00:00Z'; // 2026-12-26 11:00 JST
+  const { world: wCareer, tool: careerTool } = mkWorld(t, tIso, { dlcCareerAcademyEnabled: true }, {
+    phase: 'staying', cityId: 'nara', cityName: '奈良', timezone: 'Asia/Tokyo', country: 'JP', tripId: 'trip-nara-p2',
+  });
+  await wCareer.start(noopHost);
+  Object.assign(wCareer.state.money, { ownCash: 500, allowanceCash: 0, cash: 500 });
+  seedDlcCert(wCareer.state, 'craft', 'junior', Date.parse(tIso)); // 仅 1 资质点（门槛 >= 2）
+  recordCompletedWorkBaseline(wCareer.state, {
+    dayKey: '2026-12-25', source: 'work', jobId: 'chef_commis', jobName: '厨师', standardNetPay: 280, place: 'home',
+  });
+  const resDowngrade = await careerTool('life_career', { action: 'take_leave', major: 'craft' });
+  assert.equal(wCareer.state.money.ownCash, 780, '降级为普通带薪假应按基准 ¥280 发放');
+  assert.match(resDowngrade.text, /普通带薪假/, '回执须说明已按普通带薪假办理');
+  assert.match(resDowngrade.text, /手艺|资质点/, '回执须说明所选专业未触发学院增益的具体原因');
+
+  // L-P2-3(switchForTomorrow): 居家带薪休假日，切常做职业命中 switchForTomorrow 时文案写「今天已带薪休假，已先将」而非「今天已经出过工了」
+  const { world: wHome, tool: homeTool } = mkWorld(t, '2026-12-26T10:00:00+08:00');
+  await wHome.start(noopHost);
+  Object.assign(wHome.state.money, { ownCash: 1000, allowanceCash: 0, cash: 1000 });
+  wHome.state.job.certs = ['厨师证'];
+  const j1 = JOBS.find((j) => j.tier === 'odd');
+  const j2 = JOBS.find((j) => j.id === 'chef_commis') || JOBS.find((j) => j.tier === 'certified' && j.cert === '厨师证');
+  assert.ok(j1 && j2);
+  wHome.state.job.id = j1.id;
+  wHome.state.job.what = j1.name;
+  recordCompletedWorkBaseline(wHome.state, {
+    dayKey: '2026-12-25', source: 'work', jobId: j1.id, jobName: j1.name, standardNetPay: 100, place: 'home',
+  });
+  const lv = await homeTool('life_work', { action: 'leave' });
+  assert.equal(lv.ok, true, lv.text);
+  const swTomorrow = await homeTool('life_work', { action: 'work', what: j2.name });
+  assert.match(swTomorrow.text, /今天已带薪休假，已先将常做职业切换为/);
+  assert.doesNotMatch(swTomorrow.text, /今天已经出过工了/);
 });

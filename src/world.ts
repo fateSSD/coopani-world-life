@@ -1832,7 +1832,7 @@ export class LifeWorld implements World {
     const schoolNotes = settleDlcCareerSchoolAt(this.state, now, this.opts.rnd);
     const notes: Array<{ text: string; trigger: 'flush' | 'debounce'; ledger?: CareerLedger }> = [
       ...(schoolNotes.length ? [{ text: schoolNotes.join('\n'), trigger: 'flush' as const }] : []),
-      ...settleDlcCareerAt(this.state, now, { rng: this.opts.rnd }),
+      ...settleDlcCareerAt(this.state, now, { rng: this.opts.rnd, dayKey: herLocalMoment(this.journey, now).dateKey }),
     ];
     if (notes.length === 0) return false;
     this.stateSaveDirty = true;
@@ -2156,13 +2156,19 @@ export class LifeWorld implements World {
     remember(this.state, text, now);
   }
 
-  private careerOptions(workshop = this.getWorkshopCatalog()): CareerOptions {
-    const j = this.journey;
-    return { payPending:this.pendingPreview() ? this.payrollWarning() : undefined, ext: {
-      phase: this.effectiveJourneyPhase(j), strictHome: this.isStrictlyAtHome(j),
-      hotelTier: j.hotelTier, modeId: j.modeId, transportMode: j.transportMode, seatId: j.seatId, seat: j.seat,
-      streetMods: this.currentStreetMods(), townBuffs: this.currentTownBuffs(), extraFurniture: workshop.furniture,
-    } };
+  private careerOptions(workshop = this.getWorkshopCatalog(), now = this.now(), j = this.journey): CareerOptions {
+    const effPhase = this.effectiveJourneyPhase(j);
+    const phase: 'home' | 'staying' | 'traveling' = effPhase === 'staying' || effPhase === 'traveling' ? effPhase : 'home';
+    return {
+      payPending: this.pendingPreview() ? this.payrollWarning() : undefined,
+      dayKey: herLocalMoment(j, now).dateKey,
+      phase,
+      ext: {
+        phase: effPhase, strictHome: this.isStrictlyAtHome(j),
+        hotelTier: j.hotelTier, modeId: j.modeId, transportMode: j.transportMode, seatId: j.seatId, seat: j.seat,
+        streetMods: this.currentStreetMods(), townBuffs: this.currentTownBuffs(), extraFurniture: workshop.furniture,
+      },
+    };
   }
 
   private careerAcademySnapshot(board: CareerBoard | undefined, includeJobs: boolean): Record<string, unknown> {
@@ -2323,7 +2329,7 @@ export class LifeWorld implements World {
     if (!board) return [];
     const c = this.state.dlcCareer;
     const nowMs = now.getTime();
-    const today = careerDayKey(nowMs);
+    const today = herLocalMoment(this.journey, now).dateKey;
     const L: Record<string, string> = {
       junior: '初级', mid: '中级', senior: '高级', formal: '正式有效', grace: '复核宽限期', unlicensed: '暂未持证',
       normal: '一般班', duty: '值守班', intense: '高强度班', finish: '正常结清', cancel: '取消早退',
@@ -8485,7 +8491,7 @@ export class LifeWorld implements World {
       && this.state.conditions.length === 0
       && this.state.vitals.energy >= 50
       && this.state.vitals.food >= 20
-      && this.state.job.lastAt !== today
+      && this.state.job.lastAt !== at.dateKey
       && !isPaidLeaveDay(this.state, at.dateKey)
       && !this.dayWorkPending
       && this.shouldNag('day:work', now)
@@ -8507,7 +8513,7 @@ export class LifeWorld implements World {
           || this.state.conditions.length > 0
           || this.state.vitals.energy < 50
           || this.state.vitals.food < 20
-          || this.state.job.lastAt === curToday
+          || this.state.job.lastAt === curAt.dateKey
           || isPaidLeaveDay(this.state, curAt.dateKey)
           || !this.shouldNag('day:work', cur)
         ) {
@@ -17624,15 +17630,15 @@ export class LifeWorld implements World {
         this.journey = j;
         const effPhase = this.effectiveJourneyPhase(j);
         const phase: 'home' | 'staying' | 'traveling' = effPhase === 'staying' || effPhase === 'traveling' ? effPhase : 'home';
+        const localDay = herLocalMoment(j, now).dateKey;
         if (workAction === 'leave') {
-          const localDay = herLocalMoment(j, now).dateKey;
           const beforeLeave = structuredClone(this.state);
           const leaveRes = applyUnifiedPaidLeave(this.state, now, {
             dayKey: localDay,
             phase,
             wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
             dlcCareerAcademyEnabled: this.cfg.dlcCareerAcademyEnabled,
-            careerOpts: this.cfg.dlcCareerAcademyEnabled ? { ...this.careerOptions(), rng: this.opts.rnd } : undefined,
+            careerOpts: this.cfg.dlcCareerAcademyEnabled ? { ...this.careerOptions(this.getWorkshopCatalog(), now, j), rng: this.opts.rnd } : undefined,
           });
           if (!leaveRes.ok) {
             return { ok: false, text: (settledPrevWorkNote ? settledPrevWorkNote + '\n' : '') + (leaveRes.reason ?? '暂时不能请带薪假。') };
@@ -17722,13 +17728,13 @@ export class LifeWorld implements World {
           };
         }
         const targetDef = resolvedWhat ? findJob(resolvedWhat, allJobs) : null;
-        const switchForTomorrow = this.state.job.lastAt === localDateKey(now) && targetDef
+        const switchForTomorrow = (this.state.job.lastAt === localDay || isPaidLeaveDay(this.state, localDay)) && targetDef
           && targetDef.id !== this.state.job.id && targetDef.name !== this.state.job.what;
         if (action !== 'switch' && !switchForTomorrow && !awayTripWork && this.needsTownPay() && !isBusy(this.state,now)
-          && this.state.job.lastAt !== localDateKey(now)) {
+          && this.state.job.lastAt !== localDay && !isPaidLeaveDay(this.state, localDay)) {
           const priced = await this.verifyTownPay();
           const latest = this.now(), place = readJourney(this.opts.dataDir,latest);
-          if (!priced() || localDateKey(now) !== localDateKey(latest) || j.cityId !== place.cityId || j.homeId !== place.homeId
+          if (!priced() || herLocalMoment(j, now).dateKey !== herLocalMoment(place, latest).dateKey || j.cityId !== place.cityId || j.homeId !== place.homeId
             || this.effectiveJourneyPhase(place) !== effPhase) {
             return { ok: false, text: (settledPrevWorkNote ? settledPrevWorkNote + '\n以下仅涉及今日新班：' : '') + this.unpricedShift() };
           }
@@ -17752,7 +17758,11 @@ export class LifeWorld implements World {
               + `（垫资 ${targetDef.materialCost ?? 0} 元、日租 ${q.sharedRental?.fee ?? 0} 元，按标准预计净得 ${q.netPay} 元）`
               + (q.payPreview ? '。' + q.payPreview : '')
             : `参考日薪 ${sw.dailyPay} 元`;
-          const lead = action === 'switch' ? '已将' : '今天已经出过工了，已先将';
+          const lead = action === 'switch'
+            ? '已将'
+            : isPaidLeaveDay(this.state, localDay)
+              ? '今天已带薪休假，已先将'
+              : '今天已经出过工了，已先将';
           return { text: `${lead}常做职业切换为「${sw.jobName}」。按当前条件，${summary}。未开工或扣费，下次出工时按当时条件计算。` };
         }
         const workOpts = {
@@ -17764,7 +17774,7 @@ export class LifeWorld implements World {
           wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
         };
         const workQuote = this.quoteState((draft) => applyWork(
-          draft, resolvedWhat, now, workOpts.phase, workOpts.streetMods, workOpts.city, workOpts.jobs, workOpts.strictHome, workOpts.wakeHm, buffs,
+          draft, resolvedWhat, now, workOpts.phase, workOpts.streetMods, workOpts.city, workOpts.jobs, workOpts.strictHome, workOpts.wakeHm, buffs, localDay,
         ));
         const selected = resolvedWhat ? targetDef : savedDef;
         if (selected && workQuote.ok && workQuote.quote && !awayTripWork && this.needsTownPay()) {
@@ -17778,7 +17788,7 @@ export class LifeWorld implements World {
           if (!workSpendGuard.ok) return { text: workSpendGuard.reason };
         }
         const beforeWork = structuredClone(this.state);
-        const r = applyWork(this.state, resolvedWhat, now, phase, workOpts.streetMods, city, allJobs, workOpts.strictHome, workOpts.wakeHm, buffs);
+        const r = applyWork(this.state, resolvedWhat, now, phase, workOpts.streetMods, city, allJobs, workOpts.strictHome, workOpts.wakeHm, buffs, localDay);
         if (!r.ok) {
           try { this.persistState(this.state); } catch { /* ignore */ }
           return { text: r.reason ?? '今天去不了。' };
@@ -29852,7 +29862,9 @@ export class LifeWorld implements World {
         const action = String(args?.action ?? '').trim();
         if (action === 'board') {
           await this.settleBeforeTool(now);
-          const board = buildCareerBoard(this.state, now, this.careerOptions());
+          const jBoard = readJourney(this.opts.dataDir, now);
+          this.journey = jBoard;
+          const board = buildCareerBoard(this.state, now, this.careerOptions(this.getWorkshopCatalog(), now, jBoard));
           for (const group of board.groups) for (const job of group.jobs) {
             if (job.payKey && job.expectedNet != null) this.notePay(job.payKey,job.expectedNet);
           }
@@ -29902,7 +29914,9 @@ export class LifeWorld implements World {
         let proof: WageProof | undefined;
         const out = await this.runStateMutation(now, { settle: true, expectedGeneration: this.stateGeneration }, (draft) => {
           if (priced && !priced()) return { ok:false, errorCode:'TOWN_UNPRICED', reason:UNPRICED_SHIFT, text:UNPRICED_SHIFT, ledger:[] as CareerLedger[] };
-          const opts = { ...this.careerOptions(), rng: this.opts.rnd };
+          const jCareer = readJourney(this.opts.dataDir, now);
+          this.journey = jCareer;
+          const opts = { ...this.careerOptions(this.getWorkshopCatalog(), now, jCareer), rng: this.opts.rnd };
           if (priced) {
             const spec = CAREER_MAJOR_SPECS.find(s=>s.id===major);
             const tpl = spec?.shifts.find(t=>t.id===shiftId);
@@ -31505,7 +31519,7 @@ export class LifeWorld implements World {
           });
           const workStatus = plWho.isLeaveToday
             ? '今日带薪假'
-            : s.job.lastAt === localDateKey(now)
+            : s.job.lastAt === hm.dateKey
               ? '今天已出过工'
               : plWho.remaining > 0
                 ? (plWho.isWeekend ? `周末·余假${plWho.remaining}/${plWho.limit}天` : `未出工·余假${plWho.remaining}/${plWho.limit}天`)
