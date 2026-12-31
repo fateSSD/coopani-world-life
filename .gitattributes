@@ -1,0 +1,4 @@
+ENV_PROMPT.md text eol=lf
+describe.json text eol=lf
+README.md text eol=lf
+CHANGELOG.md text eol=lf

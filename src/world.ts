@@ -23146,8 +23146,8 @@ export class LifeWorld implements World {
         return {
           id: a.id,
           tier: a.tier,
-          itemName: a.itemName || '',
-          slogan: a.slogan || '今日开张',
+          itemName: sanitizeExternalText(a.itemName || '', 40),
+          slogan: sanitizeExternalText(a.slogan || '今日开张', 80) || '今日开张',
           price: cur,
           currency: a.currency || 'whale',
           refPrice: ref,
@@ -23160,8 +23160,8 @@ export class LifeWorld implements World {
       rows = this.offlineBoardAds(now).map((a) => ({
         id: a.adId || a.id,
         tier: a.tier,
-        itemName: a.itemName || '',
-        slogan: a.slogan || '今日开张',
+        itemName: sanitizeExternalText(a.itemName || '', 40),
+        slogan: sanitizeExternalText(a.slogan || '今日开张', 80) || '今日开张',
         price: a.unitPrice,
         currency: 'whale',
         refPrice: a.refPrice,
@@ -23181,7 +23181,9 @@ export class LifeWorld implements World {
           ? '自家招贴不可自尝/自领'
           : `可试吃、可领 9 折熟客条（life_buy action:"taste" 或 action:"claim_coupon" fromAdId:"${r.id}"）`)
         : '单机招贴仅展示（付费投放需连 Hub 用鲸联券）';
-      return `·[${tierTag(r.tier)}]店主手写牌面「${r.slogan}」·${r.itemName} ${r.price}${unit}（参考${r.refPrice}${unit}，${pct}）：${tasteCoupon}`;
+      const safeSlogan = sanitizeExternalText(r.slogan, 80) || '今日开张';
+      const safeItemName = sanitizeExternalText(r.itemName, 40);
+      return `·[${tierTag(r.tier)}]店主手写牌面「${safeSlogan}」·${safeItemName} ${r.price}${unit}（参考${r.refPrice}${unit}，${pct}）：${tasteCoupon}`;
     });
     return `【📢 街口招贴】鱼市街此刻有 ${rows.length} 张在投招贴（店主手写牌面）：\n${lines.join('\n')}\n看全板与规则：life_buy(action:"ad_board")（只读展示；投广/试吃/领券由你自主决定）。`;
   }
