@@ -149,11 +149,11 @@ function makePngWorld(dataDir, extraCfg = {}, nowRef = { t: new Date('2026-12-17
   return { world, host, nowRef };
 }
 
-test('单 31 Life：city-tags 267 城、北欧 10 城标签/沿海/史实口径与 Journey 100% 对齐', async () => {
-  assert.equal(CITY_TAGS_COUNT, 267);
-  assert.equal(Object.keys(CITY_TAGS).length, 267);
+test('单 31 Life：city-tags 268 城、北欧 10 城标签/沿海/史实口径与 Journey 100% 对齐', async () => {
+  assert.equal(CITY_TAGS_COUNT, 268);
+  assert.equal(Object.keys(CITY_TAGS).length, 268);
   const allIds = Object.values(CITY_TAGS).map((x) => x.id);
-  assert.equal(new Set(allIds).size, 267, '267 城 id 必须零重复');
+  assert.equal(new Set(allIds).size, 268, '268 城 id 必须零重复');
 
   for (const city of EXPECTED_NORDIC) {
     const info = CITY_TAGS[city.name];
@@ -173,13 +173,16 @@ test('单 31 Life：city-tags 267 城、北欧 10 城标签/沿海/史实口径�
     assert.equal(cityTagOf(n)?.isCoastal, true, `${n} 应判沿海`);
   }
 
-  // Journey 已落盘 267 城时，逐城双向对读（零缺失、零多余、零重复）
-  const journeyCities = new URL('../../../2026-10-31-11-15-27/coopani-world-journey/src/geo/cities.ts', import.meta.url);
+  // Journey 已落盘 268 城时，逐城双向对读（零缺失、零多余、零重复）
+  const journeyRoot = process.env.JOURNEY_ROOT;
+  const journeyCities = journeyRoot
+    ? new URL('src/geo/cities.ts', pathToFileURL(journeyRoot.endsWith('/') || journeyRoot.endsWith('\\') ? journeyRoot : `${journeyRoot}/`))
+    : new URL('../../../2026-10-31-11-15-27/coopani-world-journey/src/geo/cities.ts', import.meta.url);
   if (existsSync(journeyCities)) {
     const mod = await import(pathToFileURL(fileURLToPath(journeyCities)).href);
-    assert.equal(mod.CITIES.length, 267);
+    assert.equal(mod.CITIES.length, 268);
     const journeyIds = new Set(mod.CITIES.map((c) => c.id));
-    assert.equal(journeyIds.size, 267, 'Journey 267 城 id 无重复');
+    assert.equal(journeyIds.size, 268, 'Journey 268 城 id 无重复');
     const lifeIds = new Set(allIds);
     assert.equal(lifeIds.size, journeyIds.size, 'Life/Journey 城数一致');
     for (const c of mod.CITIES) {
@@ -210,9 +213,9 @@ test('单 31 Life：北欧 10 城 49 条 returnBundleV22 伴手礼唯一 ID、�
   assert.equal(SOUVENIR_TRIP_ALLOWANCE_CAP, 150);
   assert.equal(NORDIC_CITY_SPECIALTY_COUNT, 49);
   assert.equal(NORDIC_CITY_SPECIALTIES.length, 49);
-  assert.equal(CITY_SPECIALTIES.length, 592);
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 592, '全目录 592 条 id 全局唯一');
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 592, '全目录 592 条名称全局唯一');
+  assert.equal(CITY_SPECIALTIES.length, 594);
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 594, '全目录 594 条 id 全局唯一');
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 594, '全目录 594 条名称全局唯一');
 
   // 10 城映射与标签表中文名一致
   assert.equal(NORDIC_CITY_SPECIALTY_CITIES.length, 10);

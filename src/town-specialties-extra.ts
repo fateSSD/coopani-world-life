@@ -523,5 +523,8 @@ export const CITY_SPECIALTIES_EXTRA: readonly SpecialtyDef[] = [
   /* 单 42：赛里木湖（sailimuhu）2 条专属伴手礼，分档口径同北欧表（<=80 小额档 / >80 高价档仅自有资金、可转售）。 */
   { id: "sailimuhu_smoked_whitefish_box", city: "赛里木湖", category: "snack", name: "冷熏高白鲑鱼干礼盒", price: 68, useMode: "snack", foodGain: 26, funGain: 15, charges: 2, stallCategory: "food", bundleCategory: "travel_souvenir_small", payRule: "allowance_first", nonResellableIfAllowanceUsed: true, note: "湖区冷水鱼冷熏装盒，咸香耐放，可分 2 次享用。" },
   { id: "sailimuhu_blue_ice_glass_paperweight", city: "赛里木湖", category: "souvenir", name: "赛湖蓝冰晶玻璃镇纸", price: 128, useMode: "collect_or_stall", knowFirst: 1, stallCategory: "craft", bundleCategory: "travel_shopping", payRule: "own_only", nonResellable: false, note: "仿冬季蓝冰裂纹的手工玻璃镇纸，首次获得见识 +1，自有资金购入后可在鱼市以鲸联券转售。" },
+  /* 单 290：奈良（nara）2 条专属伴手礼，分档口径同单 42 赛里木湖（<=80 小额档 / >80 高价档仅自有资金、可转售）。 */
+  { id: "nara_persimmon_leaf_pastry_box", city: "奈良", category: "snack", name: "柿叶茶点礼盒", price: 58, useMode: "snack", foodGain: 26, funGain: 15, charges: 2, stallCategory: "food", bundleCategory: "travel_souvenir_small", payRule: "allowance_first", nonResellableIfAllowanceUsed: true, note: "奈良老铺柿叶窨香茶点装盒，清甜不腻，可分 2 次享用。" },
+  { id: "nara_pine_soot_inkstick", city: "奈良", category: "souvenir", name: "奈良松烟墨", price: 138, useMode: "collect_or_stall", knowFirst: 1, stallCategory: "craft", bundleCategory: "travel_shopping", payRule: "own_only", nonResellable: false, note: "奈良古法手工制松烟墨锭，墨色温润雅致，首次获得见识 +1，自有资金购入后可在鱼市以鲸联券转售。" },
   ...NORDIC_CITY_SPECIALTIES,
 ];

@@ -285,6 +285,7 @@ export const CITY_TAGS: Record<string, CityTagInfo> = {
   "赫尔辛基": {"id":"helsinki","country":"FI","tags":["波罗的海女儿","设计之都","滨海木屋桑拿","岩石教堂","姆明故乡"],"isCoastal":true,"isHistoric":false},
   "罗瓦涅米": {"id":"rovaniemi","country":"FI","tags":["圣诞老人故乡","北极圈跨越线","森林雪屋","极地夜火车","拉普兰秘境"],"isCoastal":false,"isHistoric":false},
   "赛里木湖": {"id":"sailimuhu","country":"CN","tags":["高山湖泊","雪山环抱","环湖草原","冷水鱼","冬季蓝冰"],"isCoastal":false,"isHistoric":false},
+  "奈良": {"id":"nara","country":"JP","tags":["古都","鹿群","寺院","奈良町"],"isCoastal":false,"isHistoric":true},
 };
 
 /** 城市中文名归一化查表（兼容「XX市」后缀与首尾空白）。 */
@@ -308,4 +309,4 @@ export function isOverseasCity(name: string | undefined | null): boolean {
   return Boolean(t && t.country !== 'CN');
 }
 
-export const CITY_TAGS_COUNT = 267;
+export const CITY_TAGS_COUNT = 268;

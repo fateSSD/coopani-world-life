@@ -617,21 +617,24 @@ test('判据2-E：主题徽章（3 海滨/3 古都/3 海外）与 city-tags 覆�
   assert.ok(td.badges.historic.count >= 3 && td.badges.historic.lit === true, JSON.stringify(td.badges));
   assert.ok(td.badges.overseas.count >= 3 && td.badges.overseas.lit === true, JSON.stringify(td.badges));
 
-  // city-tags 267 城零缺失
-  assert.equal(CITY_TAGS_COUNT, 267);
-  assert.equal(Object.keys(CITY_TAGS).length, 267);
-  assert.equal(new Set(Object.values(CITY_TAGS).map((x) => x.id)).size, 267, 'city-tags 267 城 id 必须唯一');
+  // city-tags 268 城零缺失
+  assert.equal(CITY_TAGS_COUNT, 268);
+  assert.equal(Object.keys(CITY_TAGS).length, 268);
+  assert.equal(new Set(Object.values(CITY_TAGS).map((x) => x.id)).size, 268, 'city-tags 268 城 id 必须唯一');
   const cityNames = new Set(CITY_SPECIALTIES.map((s) => s.city).filter((c) => c !== '通用'));
-  assert.equal(cityNames.size, 267);
+  assert.equal(cityNames.size, 268);
   for (const name of cityNames) {
     assert.ok(CITY_TAGS[name], `city-tags 缺少 ${name}`);
     assert.ok(cityTagOf(name), `cityTagOf 查不到 ${name}`);
   }
   // 跨仓比对 journey CITIES + terrainOf(c).sea
-  const journeyCities = new URL('../../../2026-10-31-11-15-27/coopani-world-journey/src/geo/cities.ts', import.meta.url);
+  const journeyRoot = process.env.JOURNEY_ROOT;
+  const journeyCities = journeyRoot
+    ? new URL('src/geo/cities.ts', pathToFileURL(journeyRoot.endsWith('/') || journeyRoot.endsWith('\\') ? journeyRoot : `${journeyRoot}/`))
+    : new URL('../../../2026-10-31-11-15-27/coopani-world-journey/src/geo/cities.ts', import.meta.url);
   if (existsSync(journeyCities)) {
     const mod = await import(pathToFileURL(fileURLToPath(journeyCities)).href);
-    assert.equal(mod.CITIES.length, 267);
+    assert.equal(mod.CITIES.length, 268);
     for (const c of mod.CITIES) {
       const info = CITY_TAGS[c.name];
       assert.ok(info, `跨仓缺失 ${c.name}`);

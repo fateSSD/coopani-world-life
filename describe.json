@@ -85,7 +85,7 @@
     },
     {
       "name": "life_work",
-      "description": "默认每日一整班。what岗名/号，空查或沿用。list加job_id估薪和额度（优先，错则拒）。switch换岗。wage_status只读查班。cancel_record须明确弃旧班，原键+confirm=true，无补退。",
+      "description": "默认每日一整班。what岗名/号，空查或沿用。list加job_id估薪和额度（优先，错则拒）。switch换岗。leave带薪假(月8天)。wage_status只读查班。cancel_record须明确弃旧班，原键+confirm=true，无补退。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -96,6 +96,7 @@
               "work",
               "list",
               "switch",
+              "leave",
               "wage_status",
               "cancel_record"
             ]

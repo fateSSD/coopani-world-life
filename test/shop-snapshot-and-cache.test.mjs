@@ -144,9 +144,9 @@ test('城市别名：香港/澳门/澳門/特别行政区 在所有直接入口�
   const buyR = applyBuySpecialty(stBuy, '牛油曲奇', '香港', NOW);
   assert.equal(buyR.ok, true, `在「香港」直接购买当地特产成功：${buyR.reason || ''}`);
   assert.equal(buyR.spec?.city, '中国香港');
-  // CITY_TAGS 本体键数不被别名污染（仍 267）
-  assert.equal(CITY_TAGS_COUNT, 267);
-  assert.equal(Object.keys(CITY_TAGS).length, 267);
+  // CITY_TAGS 本体键数不被别名污染（仍 268）
+  assert.equal(CITY_TAGS_COUNT, 268);
+  assert.equal(Object.keys(CITY_TAGS).length, 268);
 });
 
 test('配方快照：个人笔记本饮品生成 customRecipe 快照，买家无本地配方时按快照展示与挂 buff、防串同名标准茶', () => {

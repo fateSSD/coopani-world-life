@@ -234,12 +234,12 @@ import {
   type CabinetSlotGain, type HomeDecorItemDef, type HomeDecorState, type HonorCabinetEntry, type TravelDisplayEntry,
 } from './home-decor.ts';
 import {
-  addCalendarDays, buildJobCycleViews, evaluateCycleWindow, isValidDayKey, jobCycleSpecByGroupKey, localDayEndExclusiveMs, resolveJobCycleEntry,
+  addCalendarDays, buildJobCycleViews, diffCalendarDaysSigned, evaluateCycleWindow, isValidDayKey, jobCycleSpecByGroupKey, localDayEndExclusiveMs, resolveJobCycleEntry,
   evaluateJobEligibility, formatJobEligibilityList, jobCycleSpecOf, partitionAndSortJobs,
   formatShiftPay, quoteJobPay, splitShiftPay, workIncome, type ShiftPay,
   type JobCycleAwardedTodayItem, type JobCycleBonusSpec, type JobCycleLastAwardedEntry,
   type JobCycleProgressEntry, type JobCycleViewItem, type JobCycleViewsBundle,
-  type JobEligibilityItem, type JobEligibilityPartition,
+  type JobEligibilityItem, type JobEligibilityPartition, type ResolvedJobCycleEntry,
 } from './jobs.ts';
 import type { CityArchetype, JourneyTransportMode, SeasonTag, WeatherCode } from './bridge.ts';
 import {
@@ -598,6 +598,22 @@ export interface Home {
  * 这一格存在的理由不是「职业系统做完了」，是**没有进项的钱是死数** ——
  * 一个只会变少的余额，两天就没人看了。
  */
+export interface LastCompletedWork {
+  dayKey: string;
+  source: 'work' | 'career';
+  jobId: string;
+  jobName: string;
+  standardNetPay: number;
+  place?: 'home' | 'destination' | 'anywhere';
+}
+
+export interface PaidLeaveState {
+  monthKey: string;
+  days: string[];
+  academyBoostUsed: number;
+  lastBoostedDay?: string;
+}
+
 export interface Job {
   /** 干什么。空串 = 现在没在做事。 */
   what: string;
@@ -611,6 +627,10 @@ export interface Job {
   lastAt: string;
   /** 一共出过几天工。 */
   days: number;
+  /** 最近一次完整完班的标准净日薪基准（仅完整完班写入，供带薪假核算）。 */
+  lastCompletedWork?: LastCompletedWork | null;
+  /** 月度 8 天带薪休假记录（按当地自然月 YYYY-MM 滚动归零，days 留近 40 天）。 */
+  paidLeave?: PaidLeaveState;
 }
 
 /**
@@ -2409,7 +2429,7 @@ const CITY_CUISINE_MAP: Record<string, CuisineId> = {
   南京: 'huaiyang', 苏州: 'huaiyang', 杭州: 'huaiyang', 扬州: 'huaiyang',
   青岛: 'shandong', 济南: 'shandong',
   东京: 'japanese', 大阪: 'japanese', 京都: 'japanese', 札幌: 'japanese', 福冈: 'japanese',
-  金泽: 'japanese', 广岛: 'japanese', 名古屋: 'japanese', 仙台: 'japanese',
+  金泽: 'japanese', 广岛: 'japanese', 名古屋: 'japanese', 仙台: 'japanese', 奈良: 'japanese',
   首尔: 'korean', 釜山: 'korean',
   巴黎: 'french',
   罗马: 'italian', 米兰: 'italian',
@@ -3232,6 +3252,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
             ...(Number.isFinite(Number(o.windowDays)) && Number(o.windowDays) > 0
               ? { windowDays: Math.round(Number(o.windowDays)) }
               : {}),
+            ...(isValidDayKey(o.lastExtendedOnDay) ? { lastExtendedOnDay: o.lastExtendedOnDay } : {}),
           }, spec);
         }
       }
@@ -3354,7 +3375,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     echoedWants: arr(s.echoedWants).filter((x) => typeof x === 'string').slice(-40),
     street: typeof s.street === 'string' ? s.street : '',
     home,
-    job: normJob(s.job),
+    job: mergeLegacyPaidLeave(normJob(s.job), dlcCareer, localDateKey(now)),
     money,
     /* 两种时候要补：一条目标都没有了，或者住房目标刚被剔掉；手动删过则绝不复活。 */
     goals: (!suppressAutoHomeGoal && (goals.length === 0 || refillHome)) ? [...goals, ...fallbackGoal()] : goals,
@@ -4437,9 +4458,69 @@ function normHome(v: unknown, now: Date): Home {
   };
 }
 
+function normLastCompletedWork(v: unknown): LastCompletedWork | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const dayKey = typeof o.dayKey === 'string' ? o.dayKey.trim() : '';
+  const source = o.source === 'career' ? 'career' : o.source === 'work' ? 'work' : '';
+  const jobName = typeof o.jobName === 'string' ? o.jobName.trim().slice(0, 60) : '';
+  const standardNetPay = Math.round(Number(o.standardNetPay));
+  if (!isValidDayKey(dayKey) || !source || !jobName || !Number.isFinite(standardNetPay) || standardNetPay < 0) return null;
+  const jobId = typeof o.jobId === 'string' ? o.jobId.trim().slice(0, 80) : '';
+  const place = o.place === 'home' || o.place === 'destination' || o.place === 'anywhere' ? o.place : undefined;
+  return { dayKey, source, jobId, jobName, standardNetPay, ...(place ? { place } : {}) };
+}
+
+function normPaidLeaveState(v: unknown): PaidLeaveState | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  const monthKey = typeof o.monthKey === 'string' && /^\d{4}-\d{2}$/.test(o.monthKey.trim()) ? o.monthKey.trim() : '';
+  const days = Array.isArray(o.days)
+    ? Array.from(new Set(o.days.map((d) => String(d ?? '').trim()).filter(isValidDayKey))).sort().slice(-40)
+    : [];
+  const rawBoost = Math.round(Number(o.academyBoostUsed) || 0);
+  const academyBoostUsed = Math.max(0, Math.min(PAID_LEAVE_MONTHLY_LIMIT, rawBoost));
+  const lastBoostedDay = typeof o.lastBoostedDay === 'string' && isValidDayKey(o.lastBoostedDay.trim())
+    ? o.lastBoostedDay.trim()
+    : undefined;
+  if (!monthKey && days.length === 0 && academyBoostUsed === 0 && !lastBoostedDay) return undefined;
+  return {
+    monthKey,
+    days,
+    academyBoostUsed,
+    ...(lastBoostedDay ? { lastBoostedDay } : {}),
+  };
+}
+
+function mergeLegacyPaidLeave(job: Job, dlcCareer: DlcCareerState | undefined, todayKey: string): Job {
+  const pl = job.paidLeave;
+  const dlcLeave = dlcCareer?.leave;
+  const dlcDays = Array.isArray(dlcLeave?.leaveDays) ? dlcLeave.leaveDays.filter(isValidDayKey) : [];
+  const dlcUsed = Math.max(0, Math.min(5, Math.round(Number(dlcLeave?.usedTotal) || 0)));
+  const dlcMonth = typeof dlcLeave?.monthKey === 'string' && /^\d{4}-\d{2}$/.test(dlcLeave.monthKey) ? dlcLeave.monthKey : '';
+  if (!pl && dlcDays.length === 0 && dlcUsed === 0) return job;
+  const currentMonth = todayKey.slice(0, 7);
+  const monthKey = pl?.monthKey && pl.monthKey >= currentMonth ? pl.monthKey : currentMonth;
+  const mergedDays = Array.from(new Set([...(pl?.days ?? []), ...dlcDays].filter(isValidDayKey))).sort().slice(-40);
+  const plBoost = pl?.monthKey === monthKey ? pl.academyBoostUsed : 0;
+  const dlcBoost = dlcMonth === monthKey ? dlcUsed : 0;
+  const academyBoostUsed = Math.max(plBoost, dlcBoost);
+  return {
+    ...job,
+    paidLeave: {
+      monthKey,
+      days: mergedDays,
+      academyBoostUsed,
+      ...(pl?.lastBoostedDay && isValidDayKey(pl.lastBoostedDay) ? { lastBoostedDay: pl.lastBoostedDay } : {}),
+    },
+  };
+}
+
 function normJob(v: unknown): Job {
   const o = (v ?? {}) as Partial<Job>;
   const certs = Array.isArray(o.certs) ? o.certs.filter((x) => typeof x === 'string') : [];
+  const lastCompletedWork = normLastCompletedWork(o.lastCompletedWork);
+  const paidLeave = normPaidLeaveState(o.paidLeave);
   return {
     what: typeof o.what === 'string' ? o.what : '',
     id: typeof o.id === 'string' ? o.id : '',
@@ -4447,6 +4528,8 @@ function normJob(v: unknown): Job {
     certs,
     lastAt: typeof o.lastAt === 'string' ? o.lastAt : '',
     days: Number.isFinite(Number(o.days)) ? Number(o.days) : 0,
+    ...(lastCompletedWork ? { lastCompletedWork } : {}),
+    ...(paidLeave ? { paidLeave } : {}),
   };
 }
 
@@ -6279,7 +6362,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               const lastAward = state.jobCycleLastAwarded[spec.groupKey];
               if (!(lastAward && lastAward.workDayKey === workDayKey)) {
                 const rawPrev = state.jobCycleProgress[spec.groupKey];
-                let activeCycle: Required<JobCycleProgressEntry>;
+                let activeCycle: ResolvedJobCycleEntry;
                 if (rawPrev) {
                   const prevResolved = resolveJobCycleEntry(spec.groupKey, rawPrev, spec);
                   const win = evaluateCycleWindow(prevResolved, workDayKey);
@@ -6363,6 +6446,21 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           }
 
           const matPaid = Math.max(0, Math.round(actTask.workMaterialPaid ?? def?.materialCost ?? 0));
+          if (!outOfCash && def) {
+            const stdGross = Math.max(0, Math.round(Math.round(actTask.workPay ?? 0) * street));
+            const stdAfterRental = workIncome(stdGross, actTask.workSharedRental?.fee ?? 0).earned;
+            const standardNetPay = Math.max(0, Math.round(stdAfterRental - matPaid));
+            const baselineDay = isValidDayKey(actTask.workStartedDay) ? actTask.workStartedDay : localDateKey(endAt);
+            const isPureDestinationGig = def.place === 'destination' && !(def.cities && def.cities.length > 0);
+            recordCompletedWorkBaseline(state, {
+              dayKey: baselineDay,
+              source: 'work',
+              jobId: def.id,
+              jobName: def.name,
+              standardNetPay,
+              place: def.place ?? 'home',
+            }, { isPureDestinationGig });
+          }
           const wageText = wage && gradeLabel
             ? formatShiftPay(wage)
               + (sharedRentalPaid ? `，${sharedRentalVenue}共享场地器材日租 -¥${sharedRentalPaid}（自有买断后免租并享 +8% 收益）` : '')
@@ -9043,6 +9141,15 @@ export function applyWork(
     };
   }
   const day = localDateKey(now);
+  if (isPaidLeaveDay(state, day)) {
+    return {
+      ok: false,
+      reason: '今天已经请过带薪假了，好好歇着去做点别的，明天再出工。',
+      earned: 0,
+      cash: state.money.cash,
+      vitals: state.vitals,
+    };
+  }
   if (state.job.lastAt === day) {
     return {
       ok: false,
@@ -9377,6 +9484,341 @@ export function applySwitchJob(
   state.updatedAt = now.toISOString();
   remember(state, `把常做职业切换成了「${def.name}」。`, now);
   return { ok: true, jobName: def.name, jobId: def.id, dailyPay, quote };
+}
+
+export const PAID_LEAVE_MONTHLY_LIMIT = 8;
+export const PAID_LEAVE_BASELINE_MAX_DAYS = 30;
+export const PAID_LEAVE_MOOD_HOURS = 6;
+/** 普通带薪休假正面情绪增幅封顶（遵循单次正面情绪 <= +10 规范）。 */
+export const PAID_LEAVE_NORMAL_COZY_GAIN = 6;
+
+export interface PaidLeaveMonthStats {
+  monthKey: string;
+  daysThisMonth: string[];
+  used: number;
+  remaining: number;
+  limit: number;
+}
+
+export interface PaidLeaveBaselineStatus {
+  valid: boolean;
+  expired: boolean;
+  baseline: LastCompletedWork | null;
+  ageDays: number | null;
+}
+
+export interface PaidLeaveAcademyAdapter {
+  enabled: boolean;
+  tierCap: number;
+  boostUsed: number;
+  eligibleMajor: string | null;
+  eligibleMajorLabel?: string;
+  fallbackPay: number;
+  rejectReason?: string;
+  applyBoost: (today: string, monthKey: string, nowMs: number) => void;
+}
+
+export interface PaidLeaveResult {
+  ok: boolean;
+  reason?: string;
+  pay: number;
+  todayKey: string;
+  monthKey: string;
+  usedThisMonth: number;
+  remainingThisMonth: number;
+  academyBoostApplied: boolean;
+  academyMajor?: string;
+  academyMajorLabel?: string;
+  academyBoostUsed?: number;
+  academyBoostCap?: number;
+  extendedCycleKeys: string[];
+  baselineUsed: LastCompletedWork | null;
+  usedAcademyFallbackOnly: boolean;
+  purpose: 'paid_leave' | 'career_leave';
+  note: string;
+  text: string;
+}
+
+export interface PaidLeaveView {
+  monthKey: string;
+  todayKey: string;
+  limit: number;
+  used: number;
+  remaining: number;
+  daysThisMonth: string[];
+  isLeaveToday: boolean;
+  isWeekend: boolean;
+  referencePay: number | null;
+  baselineValid: boolean;
+  baselineExpired: boolean;
+  baselineJobName: string;
+  baselineDayKey: string;
+  dlcAcademyEnabled: boolean;
+  academyBoostCap: number;
+  academyBoostUsed: number;
+  academyEligible: boolean;
+}
+
+/** 判定某自然日是否属于带薪休假日（同时核查统一 paidLeave.days 与三期学院 leaveDays）。 */
+export function isPaidLeaveDay(state: LifeState, dayKey: string): boolean {
+  if (!isValidDayKey(dayKey)) return false;
+  if (state.job?.paidLeave?.days?.includes(dayKey)) return true;
+  if (state.dlcCareer?.leave?.leaveDays?.includes(dayKey)) return true;
+  return false;
+}
+
+/** 按自然日 YYYY-MM-DD 判定是否周六或周日。 */
+export function isWeekendDayKey(dayKey: string): boolean {
+  if (!isValidDayKey(dayKey)) return false;
+  const dow = new Date(`${dayKey}T12:00:00Z`).getUTCDay();
+  return dow === 0 || dow === 6;
+}
+
+/** 写入最近完整完班基准：纯外地低薪短活不覆盖 30 天内有效高薪常驻基准。 */
+export function recordCompletedWorkBaseline(
+  state: LifeState,
+  entry: LastCompletedWork,
+  opts?: { isPureDestinationGig?: boolean },
+): boolean {
+  if (!isValidDayKey(entry.dayKey) || !entry.jobName.trim()) return false;
+  const standardNetPay = Math.max(0, Math.round(Number(entry.standardNetPay) || 0));
+  if (opts?.isPureDestinationGig) {
+    const prev = state.job.lastCompletedWork;
+    if (prev && isValidDayKey(prev.dayKey) && prev.standardNetPay > standardNetPay) {
+      const age = diffCalendarDaysSigned(prev.dayKey, entry.dayKey);
+      if (age >= -1 && age <= PAID_LEAVE_BASELINE_MAX_DAYS) {
+        return false;
+      }
+    }
+  }
+  state.job.lastCompletedWork = {
+    dayKey: entry.dayKey,
+    source: entry.source,
+    jobId: entry.jobId,
+    jobName: entry.jobName.trim().slice(0, 60),
+    standardNetPay,
+    ...(entry.place ? { place: entry.place } : {}),
+  };
+  return true;
+}
+
+/** 统计当前自然月带薪假已用/剩余天数（与三期学院当月记录取并集与较大值，共享 8 天硬顶）。 */
+export function getPaidLeaveMonthStats(state: LifeState, todayKey: string): PaidLeaveMonthStats {
+  const monthKey = isValidDayKey(todayKey) ? todayKey.slice(0, 7) : localDateKey(new Date()).slice(0, 7);
+  const allDays = new Set<string>();
+  for (const d of state.job?.paidLeave?.days ?? []) {
+    if (isValidDayKey(d) && d.slice(0, 7) === monthKey) allDays.add(d);
+  }
+  for (const d of state.dlcCareer?.leave?.leaveDays ?? []) {
+    if (isValidDayKey(d) && d.slice(0, 7) === monthKey) allDays.add(d);
+  }
+  const daysThisMonth = Array.from(allDays).sort();
+  const legacyCount = state.dlcCareer?.leave?.monthKey === monthKey
+    ? Math.max(0, Math.round(Number(state.dlcCareer.leave.usedTotal) || 0))
+    : 0;
+  const used = Math.min(PAID_LEAVE_MONTHLY_LIMIT, Math.max(daysThisMonth.length, legacyCount));
+  const remaining = Math.max(0, PAID_LEAVE_MONTHLY_LIMIT - used);
+  return { monthKey, daysThisMonth, used, remaining, limit: PAID_LEAVE_MONTHLY_LIMIT };
+}
+
+/** 评估最近完整完班基准在 todayKey 是否在 30 个自然日有效窗口内。 */
+export function getPaidLeaveBaselineStatus(state: LifeState, todayKey: string): PaidLeaveBaselineStatus {
+  const base = state.job?.lastCompletedWork ?? null;
+  if (!base || !isValidDayKey(base.dayKey) || !(base.standardNetPay > 0)) {
+    return { valid: false, expired: false, baseline: base, ageDays: null };
+  }
+  const ageDays = diffCalendarDaysSigned(base.dayKey, todayKey);
+  if (ageDays > PAID_LEAVE_BASELINE_MAX_DAYS) {
+    return { valid: false, expired: true, baseline: base, ageDays };
+  }
+  return { valid: true, expired: false, baseline: base, ageDays };
+}
+
+/** 带薪休假当日幂等顺延所有未过期周期奖励截止日 +1 天（shiftsDone 不递增）。 */
+export function extendActiveJobCyclesOnPaidLeave(state: LifeState, todayKey: string): string[] {
+  if (!isValidDayKey(todayKey) || !state.jobCycleProgress) return [];
+  const extended: string[] = [];
+  for (const [gKey, rawEntry] of Object.entries(state.jobCycleProgress)) {
+    if (!rawEntry || typeof rawEntry !== 'object') continue;
+    const spec = jobCycleSpecByGroupKey(gKey)?.spec ?? null;
+    const resolved = resolveJobCycleEntry(gKey, rawEntry, spec);
+    if (resolved.expiresDay >= todayKey && resolved.lastExtendedOnDay !== todayKey) {
+      const nextExpiresDay = addCalendarDays(resolved.expiresDay, 1);
+      state.jobCycleProgress[gKey] = {
+        ...resolved,
+        expiresDay: nextExpiresDay,
+        expiresAtMs: localDayEndExclusiveMs(nextExpiresDay),
+        lastExtendedOnDay: todayKey,
+      };
+      extended.push(gKey);
+    }
+  }
+  return extended;
+}
+
+/** 统一月度 8 天带薪休假原子结算入口（基础版与三期职业学院共享同一池）。 */
+export function applyPaidLeave(
+  state: LifeState,
+  now: Date,
+  opts?: {
+    dayKey?: string;
+    phase?: 'home' | 'staying' | 'traveling';
+    wakeHm?: string;
+    academy?: PaidLeaveAcademyAdapter;
+    fromCareerTool?: boolean;
+  },
+): PaidLeaveResult {
+  const hostDay = localDateKey(now);
+  const today = opts?.dayKey && isValidDayKey(opts.dayKey) ? opts.dayKey : hostDay;
+  const monthKey = today.slice(0, 7);
+  const stats = getPaidLeaveMonthStats(state, today);
+  const reject = (reason: string): PaidLeaveResult => ({
+    ok: false,
+    reason,
+    pay: 0,
+    todayKey: today,
+    monthKey,
+    usedThisMonth: stats.used,
+    remainingThisMonth: stats.remaining,
+    academyBoostApplied: false,
+    extendedCycleKeys: [],
+    baselineUsed: state.job.lastCompletedWork ?? null,
+    usedAcademyFallbackOnly: false,
+    purpose: 'paid_leave',
+    note: '',
+    text: reason,
+  });
+
+  if (isAsleep(state, now)) {
+    return reject(busyRefusal(state, now, '请带薪假', opts?.wakeHm ? { wakeHm: opts.wakeHm } : undefined));
+  }
+  if (isBusy(state, now) || Boolean(state.dlcCareer?.activeShift)) {
+    return reject(busyRefusal(state, now, '请带薪假', opts?.wakeHm ? { wakeHm: opts.wakeHm } : undefined));
+  }
+  const sickR = sickRefusal(state, now, '请带薪假', (opts?.phase ?? 'home') !== 'home');
+  if (sickR) {
+    return reject(`${sickR}生病静养期间请安心养病，不消耗本月带薪假额度。`);
+  }
+  if (isPaidLeaveDay(state, today) || isPaidLeaveDay(state, hostDay)) {
+    return reject('今天已经是带薪休假日了，不能重复请假。');
+  }
+  const partDoneToday = Boolean(
+    state.dlcCareer?.partTime
+    && (state.dlcCareer.partTime.dateKey === today || state.dlcCareer.partTime.dateKey === hostDay)
+    && (state.dlcCareer.partTime.completedIds.length > 0 || Boolean(state.dlcCareer.partTime.activeOffer)),
+  );
+  if (state.job.lastAt === today || state.job.lastAt === hostDay || partDoneToday) {
+    return reject('今天已经出过正式班或做过兼职，不能再请带薪休假。');
+  }
+  if (stats.used >= PAID_LEAVE_MONTHLY_LIMIT) {
+    return reject(`本月 ${PAID_LEAVE_MONTHLY_LIMIT} 天带薪假已全部用完（${stats.used}/${PAID_LEAVE_MONTHLY_LIMIT}），下个自然月重置不结转。`);
+  }
+
+  const baseStatus = getPaidLeaveBaselineStatus(state, today);
+  const academy = opts?.academy;
+  const academyCanBoost = Boolean(
+    academy?.enabled
+    && academy.tierCap > 0
+    && academy.boostUsed < academy.tierCap
+    && academy.eligibleMajor,
+  );
+
+  if (!baseStatus.valid && !academyCanBoost) {
+    if (opts?.fromCareerTool && academy?.enabled && academy.rejectReason) {
+      return reject(academy.rejectReason);
+    }
+    if (baseStatus.expired && baseStatus.baseline) {
+      return reject(`最近一次完整完班（「${baseStatus.baseline.jobName}」，${baseStatus.baseline.dayKey}）已超过 ${PAID_LEAVE_BASELINE_MAX_DAYS} 天，需先在近 ${PAID_LEAVE_BASELINE_MAX_DAYS} 天内完整上过 1 班正式出工才能核定带薪假薪。`);
+    }
+    return reject(`还没有近 ${PAID_LEAVE_BASELINE_MAX_DAYS} 天内的完整完班记录，需先完整上过 1 班正式出工才能核定带薪假薪。`);
+  }
+
+  const usedAcademyFallbackOnly = !baseStatus.valid && academyCanBoost;
+  const pay = academyCanBoost
+    ? (baseStatus.valid ? Math.max(baseStatus.baseline!.standardNetPay, academy!.fallbackPay) : academy!.fallbackPay)
+    : baseStatus.baseline!.standardNetPay;
+
+  // 原子写入：当日锁、8 天统一池、发薪至 ownCash、情绪/学院增益、周期奖截止日顺延 +1 天
+  state.job.lastAt = today;
+  const prevPl = state.job.paidLeave;
+  const prevDays = prevPl?.days ?? [];
+  const mergedDays = Array.from(new Set([...prevDays, ...(state.dlcCareer?.leave?.leaveDays ?? []), today]))
+    .filter(isValidDayKey)
+    .sort()
+    .slice(-40);
+  const prevBoostUsed = Math.max(
+    prevPl?.monthKey === monthKey ? prevPl.academyBoostUsed : 0,
+    state.dlcCareer?.leave?.monthKey === monthKey ? Math.max(0, Math.round(Number(state.dlcCareer.leave.usedTotal) || 0)) : 0,
+  );
+  const nextBoostUsed = academyCanBoost ? prevBoostUsed + 1 : prevBoostUsed;
+  state.job.paidLeave = {
+    monthKey,
+    days: mergedDays,
+    academyBoostUsed: nextBoostUsed,
+    ...(academyCanBoost ? { lastBoostedDay: today } : (prevPl?.lastBoostedDay ? { lastBoostedDay: prevPl.lastBoostedDay } : {})),
+  };
+
+  creditWallet(state, pay, 'own', { countAsEarned: true });
+
+  const nowMs = now.getTime();
+  if (academyCanBoost && academy) {
+    academy.applyBoost(today, monthKey, nowMs);
+  } else {
+    state.moodlets = state.moodlets.filter((m) => m.id !== `m-paid-leave-${today}`);
+    state.moodlets.push({
+      id: `m-paid-leave-${today}`,
+      source: 'paid_leave',
+      text: '休了一天带薪假，能按自己步调做点想做的事',
+      kind: 'good',
+      expiresAt: new Date(nowMs + PAID_LEAVE_MOOD_HOURS * 3_600_000).toISOString(),
+    });
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), {
+      cozy: PAID_LEAVE_NORMAL_COZY_GAIN,
+    });
+    if (typeof state.mood === 'number') {
+      state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, (opts?.phase ?? 'home') === 'home'));
+    }
+  }
+
+  const extendedCycleKeys = extendActiveJobCyclesOnPaidLeave(state, today);
+  const nextUsed = Math.min(PAID_LEAVE_MONTHLY_LIMIT, stats.used + 1);
+  const nextRemaining = Math.max(0, PAID_LEAVE_MONTHLY_LIMIT - nextUsed);
+  const purpose: 'paid_leave' | 'career_leave' = (opts?.fromCareerTool && usedAcademyFallbackOnly) ? 'career_leave' : 'paid_leave';
+  const note = usedAcademyFallbackOnly && academy?.eligibleMajorLabel
+    ? `带薪休整：${academy.eligibleMajorLabel}`
+    : baseStatus.valid && baseStatus.baseline
+      ? `带薪休假（按「${baseStatus.baseline.jobName}」标准净日薪核算）`
+      : '带薪休假';
+
+  const cycleHint = extendedCycleKeys.length > 0 ? '活跃周期奖励截止日已自动顺延 1 天（不断档）。' : '';
+  const boostHint = academyCanBoost && academy?.eligibleMajorLabel
+    ? `同时触发「${academy.eligibleMajorLabel}」学院休整增益（疲劳 −25、精力 +20、6 小时好心情，本月学院增益 ${nextBoostUsed}/${academy.tierCap} 次）。`
+    : '已添 6 小时轻松好心情。';
+  const baseHint = baseStatus.valid && baseStatus.baseline
+    ? `按近 30 天最近完班「${baseStatus.baseline.jobName}」（${baseStatus.baseline.dayKey}）标准净日薪核算`
+    : '按职业学院保底定额核算';
+  const text = `请了 1 天带薪休假（本月已休 ${nextUsed}/${PAID_LEAVE_MONTHLY_LIMIT} 天，余 ${nextRemaining} 天）：${baseHint}，发薪 ¥${pay} 已计入自有资金，不直发鲸。${boostHint}${cycleHint}今天不可再出工或兼职，余下时间可以自由安排去做别的。`;
+
+  remember(state, `请了 1 天带薪假，领到 ¥${pay}（自有资金），今天不用出工。`, now);
+  state.updatedAt = now.toISOString();
+
+  return {
+    ok: true,
+    pay,
+    todayKey: today,
+    monthKey,
+    usedThisMonth: nextUsed,
+    remainingThisMonth: nextRemaining,
+    academyBoostApplied: academyCanBoost,
+    ...(academyCanBoost && academy?.eligibleMajor ? { academyMajor: academy.eligibleMajor, academyMajorLabel: academy.eligibleMajorLabel } : {}),
+    ...(academy?.enabled ? { academyBoostUsed: nextBoostUsed, academyBoostCap: academy.tierCap } : {}),
+    extendedCycleKeys,
+    baselineUsed: baseStatus.valid ? baseStatus.baseline : null,
+    usedAcademyFallbackOnly,
+    purpose,
+    note,
+    text,
+  };
 }
 
 /**

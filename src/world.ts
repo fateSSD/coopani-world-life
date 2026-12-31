@@ -128,7 +128,7 @@ import {
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT, ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
   RECIPES, WORKBENCH_RECIPES,
   EQUIP_MAINTAIN, equipMaintainName, CITY_SPECIALTIES, specialtiesForCity, normalizeCityName,
-  advance, applyAct, applyMove, applyStreetMove, applySpend, applySwitchJob, applyWork, applyCert, applyRenewCert, applyLearn, applyGift, asleepRefusal, busyRefusal, freshState, isAsleep, isBusy, isCruiseJourney, isThemeCruiseJourney, isRiverCruiseJourney, isScenicTrainJourney, isCampervanJourney,
+  advance, applyAct, applyMove, applyStreetMove, applySpend, applySwitchJob, applyWork, applyCert, applyRenewCert, applyLearn, applyGift, asleepRefusal, busyRefusal, freshState, isAsleep, isBusy, isPaidLeaveDay, isCruiseJourney, isThemeCruiseJourney, isRiverCruiseJourney, isScenicTrainJourney, isCampervanJourney,
   applyMaintainEquip, applyBuySpecialty, applyUseSpecialty, activeSickCondition,
   applyPlaceTravelDisplay, applyRemoveTravelDisplay, travelDisplaySlotInfo, collectedSouvenirCatalogIds, resolveCatalogId, specialtyConflicts,
   applyCabinetPlace, applyCabinetRemove, applyCabinetReplace, listCabinetCandidates, type CabinetArea,
@@ -242,7 +242,7 @@ import {
   type CareerActionResult,
 } from './dlc-career-school.ts';
 import {
-  buildCareerAcademySummary, buildCareerBoard, careerExamBoard, careerLeaveQuota, careerWageText, endCareerShift,
+  applyUnifiedPaidLeave, buildCareerAcademySummary, buildCareerBoard, buildPaidLeaveView, careerExamBoard, careerLeaveQuota, careerWageText, endCareerShift,
   careerQuoteIssue, equipCareerTools, settleDlcCareerAt,
   quoteCareerShift, startCareerExam, startCareerOvertime, startCareerPartTime, startCareerShift, takeCareerLeave,
   type CareerBoard, type CareerLedger, type CareerOptions,
@@ -2388,7 +2388,7 @@ export class LifeWorld implements World {
             .map((s) => ({ label: `${s.label}启用工具`, value: (c?.tools.equippedByMajor[s.id] ?? []).map(toolName).join('、') })),
         ] },
         { type: 'note', text: board.starter },
-        { type: 'progress', label: '本月带薪休整', current: used, max: quota.days, hint: `资质点 ${quota.points} 点 · 本月已休 ${used} 天（全月硬顶 5 天）` },
+        { type: 'progress', label: '本月带薪休整', current: used, max: quota.days, hint: `资质点 ${quota.points} 点 · 本月学院休整增益 ${used}/${quota.days} 次（共享本月 8 天带薪假池，不叠加）` },
       ],
     };
 
@@ -2424,7 +2424,7 @@ export class LifeWorld implements World {
           : []),
         { type: 'kv', items: [
           { label: '当前进度', value: activeText },
-          { label: '今日出工', value: c?.leave.leaveDays.includes(today) ? '今日带薪休整' : this.state.job.lastAt === today ? '已出工' : '尚未出工' },
+          { label: '今日出工', value: isPaidLeaveDay(this.state, today) ? (c?.leave.leaveDays.includes(today) ? '今日带薪休整' : '今日带薪休假') : this.state.job.lastAt === today ? '已出工' : '尚未出工' },
           { label: '今日已完成兼职', value: `${c?.partTime.dateKey === today ? c.partTime.completedIds.length : 0} 单` },
         ] },
         ...board.current.map(text => ({ type: 'note', text, tone: text.includes('低于 20') ? 'warn' : 'info' })),
@@ -8486,6 +8486,7 @@ export class LifeWorld implements World {
       && this.state.vitals.energy >= 50
       && this.state.vitals.food >= 20
       && this.state.job.lastAt !== today
+      && !isPaidLeaveDay(this.state, at.dateKey)
       && !this.dayWorkPending
       && this.shouldNag('day:work', now)
     ) {
@@ -8507,6 +8508,7 @@ export class LifeWorld implements World {
           || this.state.vitals.energy < 50
           || this.state.vitals.food < 20
           || this.state.job.lastAt === curToday
+          || isPaidLeaveDay(this.state, curAt.dateKey)
           || !this.shouldNag('day:work', cur)
         ) {
           this.forgetAttempt(dayAttempt);
@@ -8539,10 +8541,17 @@ export class LifeWorld implements World {
         const marketHint = this.isHubMode() && (dayDiscovery.stallCount + dayDiscovery.shopCount) > 0
           ? ` 鱼市街眼下有 ${dayDiscovery.stallCount} 个摊位/${dayDiscovery.shopCount} 家小店开着，有空可以空参逛逛，零鲸也能摆摊或凭已核工资额度购汇起步。`
           : '';
+        const plDayView = buildPaidLeaveView(this.state, curAt.dateKey, {
+          dlcCareerAcademyEnabled: this.cfg.dlcCareerAcademyEnabled,
+          nowMs: cur.getTime(),
+        });
+        const weekendLeaveHint = plDayView.isWeekend && plDayView.remaining > 0
+          ? ` 今天是周末，本月还剩 ${plDayView.remaining}/${plDayView.limit} 天带薪假，想歇一天去做别的可以直接调 life_work(action="leave")，想出工也照常。`
+          : '';
         return `现在是白天（${DAYPART_LABEL[curAt.dayPart]}），精力 ${Math.round(this.state.vitals.energy)}，今天还没出过工。`
           + `${jobHint}；${formatWalletBrief(this.state.money)}`
           + (goalGap ? `（${goalGap}）` : '')
-          + `${tightHint}${farmHint}${noteHint}${marketHint}${scheduleHint}怎么安排你自己定。`;
+          + `${tightHint}${farmHint}${noteHint}${marketHint}${scheduleHint}${weekendLeaveHint}怎么安排你自己定。`;
       };
       this.dayWorkPending = { id: dayAttempt.id, date: today, generation };
       const sent = await this.push(
@@ -17561,14 +17570,14 @@ export class LifeWorld implements World {
   private toolWork(): ToolDef {
     return {
       name: 'life_work',
-      description: '默认每日一整班。what岗名/号，空查或沿用。list加job_id估薪和额度（优先，错则拒）。switch换岗。wage_status只读查班。cancel_record须明确弃旧班，原键+confirm=true，无补退。',
+      description: '默认每日一整班。what岗名/号，空查或沿用。list加job_id估薪和额度（优先，错则拒）。switch换岗。leave带薪假(月8天)。wage_status只读查班。cancel_record须明确弃旧班，原键+confirm=true，无补退。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
           action: {
             type: 'string',
-            enum: ['work', 'list', 'switch', 'wage_status', 'cancel_record'],
+            enum: ['work', 'list', 'switch', 'leave', 'wage_status', 'cancel_record'],
           },
           shift_key: { type: 'string' },
           confirm: { type: 'boolean' },
@@ -17615,6 +17624,39 @@ export class LifeWorld implements World {
         this.journey = j;
         const effPhase = this.effectiveJourneyPhase(j);
         const phase: 'home' | 'staying' | 'traveling' = effPhase === 'staying' || effPhase === 'traveling' ? effPhase : 'home';
+        if (workAction === 'leave') {
+          const localDay = herLocalMoment(j, now).dateKey;
+          const beforeLeave = structuredClone(this.state);
+          const leaveRes = applyUnifiedPaidLeave(this.state, now, {
+            dayKey: localDay,
+            phase,
+            wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
+            dlcCareerAcademyEnabled: this.cfg.dlcCareerAcademyEnabled,
+            careerOpts: this.cfg.dlcCareerAcademyEnabled ? { ...this.careerOptions(), rng: this.opts.rnd } : undefined,
+          });
+          if (!leaveRes.ok) {
+            return { ok: false, text: (settledPrevWorkNote ? settledPrevWorkNote + '\n' : '') + (leaveRes.reason ?? '暂时不能请带薪假。') };
+          }
+          this.queueWorkLedger(this.state, {
+            id: `paid-leave-${localDay}`,
+            ts: now.toISOString(),
+            kind: 'income',
+            amount: leaveRes.pay,
+            source: 'life_work',
+            payee: '带薪休假',
+            note: leaveRes.note,
+            account: 'own',
+            ownDelta: leaveRes.pay,
+            allowanceDelta: 0,
+            ownAfter: round2(this.state.money.ownCash ?? this.state.money.cash),
+            allowanceAfter: round2(this.state.money.allowanceCash ?? 0),
+            purpose: 'paid_leave',
+          });
+          this.saveWork(beforeLeave);
+          this.emitLifeBroadcast(now);
+          if (this.cfg.dlcCareerAcademyEnabled) this.pushCareerAcademyDeferred(now);
+          return { ok: true, text: (settledPrevWorkNote ? settledPrevWorkNote + '\n' : '') + leaveRes.text };
+        }
         let city = this.settledCityName(j);
         const rawAction = workAction;
         const what = String(args?.what ?? '').trim();
@@ -29934,7 +29976,7 @@ export class LifeWorld implements World {
         }).finally(() => { if (shiftIdAtStart) this.endingShifts.delete(shiftIdAtStart); });
         if (out.errorCode === 'SAVE_FAILED') return { ok: false, errorCode: out.errorCode, text: new WorkSaveError().message };
         if (out.ok && action === 'start_shift') out.text += '\n' + await this.syncWage(proof, true);
-        if (out.ok && (action === 'part_time' || action === 'overtime' || action === 'take_leave')) out.text += '本项仅计本地自有资金，不直发鲸。';
+        if (out.ok && (action === 'part_time' || action === 'overtime' || (action === 'take_leave' && !String(out.text || '').includes('不直发鲸')))) out.text += '本项仅计本地自有资金，不直发鲸。';
         if (out.ok && action === 'end_shift') {
           await this.reconcileWages();
           if (mode === 'cancel' && phaseAtStart === 'working' && this.isHubMode()) {
@@ -31343,7 +31385,7 @@ export class LifeWorld implements World {
     if (this.state.lastFeatureGuideVer === VERSION || this.lastFeatureGuidePushedVer === VERSION) return;
     const host = this.host;
     if (!host || typeof host.pushDeferred !== 'function') return;
-    const guideText = '【模拟鱼生上新速览】居家正式岗完班可直发鲸（进阶岗封顶100鲸、余款入自有，life_work 查岗）。合租仍限原双方，拍赠礼照不会送出实物。换装间可留影，工坊存自创图纸与私房膳谱（life_cook 查备料），周期奖按自然日计；另有五城迁居（life_move）与邻里聚会（life_social）。';
+    const guideText = '【模拟鱼生上新速览】居家岗完班直发鲸（进阶封顶100鲸），月享8天带薪假（life_work action=leave）。合租仍限原双方，拍赠礼照不会送出实物。换装间留影，工坊存自创图纸与私房膳谱（life_cook），周期奖按自然日；另有迁居（life_move）与聚会（life_social）。';
     const generation = this.stateGeneration;
     this.lastFeatureGuidePushedVer = VERSION;
     try {
@@ -31456,7 +31498,20 @@ export class LifeWorld implements World {
         return `你住在${this.state.street}。${sp?.desc ? sp.desc : ''}${mod ? `（${mod}）` : ''}`;
       })(),
       'life.who': [
-        `做事：${s.job.what || '现在没在做事'}（${s.job.lastAt === localDateKey(now) ? '今天已出过工' : '今天还没出工'}）`,
+        (() => {
+          const plWho = buildPaidLeaveView(this.state, hm.dateKey, {
+            dlcCareerAcademyEnabled: this.cfg.dlcCareerAcademyEnabled,
+            nowMs: now.getTime(),
+          });
+          const workStatus = plWho.isLeaveToday
+            ? '今日带薪假'
+            : s.job.lastAt === localDateKey(now)
+              ? '今天已出过工'
+              : plWho.remaining > 0
+                ? (plWho.isWeekend ? `周末·余假${plWho.remaining}/${plWho.limit}天` : `未出工·余假${plWho.remaining}/${plWho.limit}天`)
+                : '今天还没出工';
+          return `做事：${s.job.what || '现在没在做事'}（${workStatus}）`;
+        })(),
         `住：${this.lodgingText(j)}　${HOME_TIER_LABEL[s.home.tier]}（${s.home.tenure === 'own' ? '买下的' : '租的'}）`,
         `钱：${formatWalletBrief(s.money)}（进 ${s.money.earned} / 出 ${s.money.spent}）`,
         `见识：${s.knowledge}`,
@@ -33767,12 +33822,13 @@ export class LifeWorld implements World {
           .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
           .map(([k, v]) => `${k}:${v.workDayKey}:${v.awardDayKey}:${v.bonus}`)
           .join(',');
+        const plSig = `${job.paidLeave?.monthKey ?? ''}:${(job.paidLeave?.days ?? []).join(',')}:${job.paidLeave?.academyBoostUsed ?? 0}:${job.lastCompletedWork?.dayKey ?? ''}:${job.lastCompletedWork?.standardNetPay ?? 0}`;
         return JSON.stringify([localDateKey(now), job.id, job.what, job.daily, job.days, job.lastAt,
           this.town.id, this.town.source, this.currentTownBuffs(), this.state.street, this.currentStreetMods()?.work,
           this.stateGeneration,this.townRevision,this.pendingPreview(),this.residenceNotice,
           activity?.id, activity?.until, this.cfg.dlcCareerAcademyEnabled, current?.id, current?.until,
           shift?.shiftInstanceId, shift?.phase, last?.id, last?.netPay, pendingCashLedger?.length ?? 0,
-          cycleProgSig, cycleAwardSig, pendingDirectWhaleSig]);
+          cycleProgSig, cycleAwardSig, pendingDirectWhaleSig, plSig]);
       };
       // 只接受当前面板实际进入视口的行。数字由本地快照提供，客户端不能报价格。
       if (method === 'visiblePay') {
@@ -35566,6 +35622,10 @@ export class LifeWorld implements World {
         jobCycleViews: s.jobCycleViews,
         jobCycleAwardedToday: s.jobCycleAwardedToday,
         hasCycleCert: s.hasCycleCert,
+        paidLeaveView: buildPaidLeaveView(this.state, herLocalMoment(j, now).dateKey, {
+          dlcCareerAcademyEnabled: this.cfg.dlcCareerAcademyEnabled,
+          nowMs: now.getTime(),
+        }),
         activeItemBuffs: s.activeItemBuffs,
         activeMealBuff: s.activeMealBuff,
         effectivePassives: s.effectivePassives,

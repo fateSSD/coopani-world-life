@@ -65,16 +65,19 @@ function bankInfo(balance) {
   };
 }
 
-test('单 18 + 单 31：全库 592 条伴手礼（526 原有 + 北欧 10 城 49 + 赛里木湖 2 + 杭州 5 + 成都 5 + 广州 5）与 267 城每城命中 ≥2 条', () => {
-  assert.equal(CITY_SPECIALTIES.length, 592, 'CITY_SPECIALTIES 应含 592 条特产（526 原有 + 北欧 49 + 赛里木湖 2 + 杭州 5 + 成都 5 + 广州 5）');
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 592, '592 条 id 必须全局唯一');
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 592, '592 条名称必须全局唯一');
+test('单 18 + 单 31：全库 594 条伴手礼（526 原有 + 北欧 10 城 49 + 赛里木湖 2 + 奈良 2 + 杭州 5 + 成都 5 + 广州 5）与 268 城每城命中 ≥2 条', () => {
+  assert.equal(CITY_SPECIALTIES.length, 594, 'CITY_SPECIALTIES 应含 594 条特产（526 原有 + 北欧 49 + 赛里木湖 2 + 奈良 2 + 杭州 5 + 成都 5 + 广州 5）');
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 594, '594 条 id 必须全局唯一');
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 594, '594 条名称必须全局唯一');
 
   const nordicExtras = CITY_SPECIALTIES.filter((s) => s.sourceBundle === 'returnBundleV22');
   assert.equal(nordicExtras.length, 49, '北欧 10 城 returnBundleV22 伴手礼应恰好 49 条');
   // 单 42：赛里木湖 2 条单独核对其分档，不计入单 18 的 512 条小额手信。
   const sailimuhu = CITY_SPECIALTIES.filter((s) => s.city === '赛里木湖');
   assert.equal(sailimuhu.length, 2, '赛里木湖专属伴手礼应恰好 2 条');
+  // 单 290：奈良 2 条单独核对其分档，不计入单 18 的 512 条小额手信。
+  const nara = CITY_SPECIALTIES.filter((s) => s.city === '奈良');
+  assert.equal(nara.length, 2, '奈良专属伴手礼应恰好 2 条');
   // 杭州 5 件、成都 5 件、广州 5 件首发特产同样单独核对，不计入单 18 的 512 条小额手信。
   const hzFirst = ['hz_pianerchuan', 'hz_dingshenggao', 'hz_oufen', 'hz_longjing_brew', 'hz_silk_umbrella'];
   assert.equal(CITY_SPECIALTIES.filter((s) => hzFirst.includes(s.id)).length, 5, '杭州首发特产应恰好 5 条');
@@ -83,7 +86,7 @@ test('单 18 + 单 31：全库 592 条伴手礼（526 原有 + 北欧 10 城 49 
     'gz_shrimp_dumpling', 'gz_double_skin_milk', 'gz_boat_congee', 'gz_fenghuang_tea', 'gz_canton_enamel',
   ];
   assert.equal(CITY_SPECIALTIES.filter((s) => cdGzFirst.includes(s.id)).length, 10, '成都与广州首发特产应恰好 10 条');
-  const extras = CITY_SPECIALTIES.filter((s) => !OLD_14_IDS.has(s.id) && s.sourceBundle !== 'returnBundleV22' && s.city !== '赛里木湖' && !hzFirst.includes(s.id) && !cdGzFirst.includes(s.id));
+  const extras = CITY_SPECIALTIES.filter((s) => !OLD_14_IDS.has(s.id) && s.sourceBundle !== 'returnBundleV22' && s.city !== '赛里木湖' && s.city !== '奈良' && !hzFirst.includes(s.id) && !cdGzFirst.includes(s.id));
   assert.equal(extras.length, 512, '单 18 新增伴手礼应恰好 512 条');
   for (const sp of extras) {
     assert.ok(sp.price >= 18 && sp.price <= 44, `${sp.id} 价格 ${sp.price} 应在 18–44 元`);
@@ -118,7 +121,7 @@ test('单 18 + 单 31：全库 592 条伴手礼（526 原有 + 北欧 10 城 49 
   assert.equal(nordicExtras.filter((s) => s.pantryId).length, 0, '49 条北欧 returnBundle 伴手礼应零 pantryId 依赖');
 
   const cityNames = new Set(CITY_SPECIALTIES.map((s) => s.city).filter((c) => c !== '通用'));
-  assert.equal(cityNames.size, 267, 'CITY_SPECIALTIES 应覆盖 267 座城（不含通用）');
+  assert.equal(cityNames.size, 268, 'CITY_SPECIALTIES 应覆盖 268 座城（不含通用）');
   for (const jp of JAPAN_10) assert.ok(cityNames.has(jp), `缺少日本城市 ${jp}`);
   for (const cn of CN_SAMPLE) assert.ok(cityNames.has(cn), `缺少国内抽样城市 ${cn}`);
   for (const city of cityNames) {

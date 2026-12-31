@@ -184,7 +184,7 @@ test('杭州 7 岗与副产目录逐项对齐（城市限定、无新证/新手�
     assert.ok(!('foodGain' in eff), `${outName} 不应是消耗品`);
   }
 
-  assert.equal(CITY_SPECIALTIES.length, 592);
+  assert.equal(CITY_SPECIALTIES.length, 594);
   const hz = specialtiesForCity('杭州').filter((s) => s.city === '杭州');
   assert.equal(hz.length, 7, '杭州 7 件本地特产 + 通用件');
   for (const [id, name, price, effects] of HZ_SPECIALTIES) {

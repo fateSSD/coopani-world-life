@@ -38,7 +38,7 @@
     "api": 6,
     "displayName": "模拟鱼生",
     "describe": "describe.json",
-    "webUiClient": "web/panel-3.17.4-50ae1465e443.js",
+    "webUiClient": "web/panel-3.17.4-f3567f2ff8d1.js",
     "tags": [
       "companion",
       "internal-state"

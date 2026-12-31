@@ -2594,6 +2594,7 @@ const BUILTIN_CITY_COORDS: Record<string, { lat: number; lon: number }> = {
   东京: { lat: 35.6762, lon: 139.6503 },
   京都: { lat: 35.0116, lon: 135.7681 },
   大阪: { lat: 34.6937, lon: 135.5023 },
+  奈良: { lat: 34.6851, lon: 135.8048 },
   首尔: { lat: 37.5665, lon: 126.978 },
   新加坡: { lat: 1.3521, lon: 103.8198 },
   曼谷: { lat: 13.7563, lon: 100.5018 },

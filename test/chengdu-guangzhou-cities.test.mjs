@@ -79,11 +79,11 @@ function makeHost(deferredLog = []) {
   };
 }
 
-test('成都与广州 10 件首发特产、14 岗与副产逐字对齐 llfe @ 4a54e4a（JOBS=135, SPECIALTIES=592）', () => {
+test('成都与广州 10 件首发特产、14 岗与副产逐字对齐 llfe @ 4a54e4a（JOBS=135, SPECIALTIES=594）', () => {
   assert.equal(JOBS.length, 135);
-  assert.equal(CITY_SPECIALTIES.length, 592);
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 592);
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 592);
+  assert.equal(CITY_SPECIALTIES.length, 594);
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 594);
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 594);
 
   for (const [id, city, name, price, stallCat, category] of EXPECTED_SPECIALTIES) {
     const sp = CITY_SPECIALTIES.find((x) => x.id === id);

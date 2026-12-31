@@ -24,9 +24,9 @@ const HUB_URL = 'https://hub.sayram.test';
 const SMALL = { name: '冷熏高白鲑鱼干礼盒', price: 68 };
 const LARGE = { name: '赛湖蓝冰晶玻璃镇纸', price: 128 };
 
-test('单 42 Life：CITY_TAGS_COUNT === 267，赛里木湖标签与 Journey CITIES 逐城 1:1', async (t) => {
-  assert.equal(CITY_TAGS_COUNT, 267);
-  assert.equal(Object.keys(CITY_TAGS).length, 267);
+test('单 42 Life：CITY_TAGS_COUNT === 268，赛里木湖标签与 Journey CITIES 逐城 1:1', async (t) => {
+  assert.equal(CITY_TAGS_COUNT, 268);
+  assert.equal(Object.keys(CITY_TAGS).length, 268);
   const info = cityTagOf('赛里木湖');
   assert.equal(info?.id, 'sailimuhu');
   assert.equal(info?.country, 'CN');
@@ -45,10 +45,10 @@ test('单 42 Life：CITY_TAGS_COUNT === 267，赛里木湖标签与 Journey CITI
     return;
   }
   const mod = await import(pathToFileURL(journeyCities).href);
-  assert.equal(mod.CITIES.length, 267);
+  assert.equal(mod.CITIES.length, 268);
   const journeyIds = new Set(mod.CITIES.map((c) => c.id));
   const lifeIds = new Set(Object.values(CITY_TAGS).map((x) => x.id));
-  assert.equal(lifeIds.size, 267, 'Life city id 零重复');
+  assert.equal(lifeIds.size, 268, 'Life city id 零重复');
   for (const c of mod.CITIES) {
     const x = CITY_TAGS[c.name];
     assert.ok(x, `city-tags 缺少 Journey 城 ${c.name}`);
@@ -61,10 +61,10 @@ test('单 42 Life：CITY_TAGS_COUNT === 267，赛里木湖标签与 Journey CITI
   for (const id of lifeIds) assert.ok(journeyIds.has(id), `Life city-tags 多出 Journey 不存在的城 ${id}`);
 });
 
-test('单 42 Life：CITY_SPECIALTIES.length === 592，赛里木湖 2 条专属伴手礼分档与价格', () => {
-  assert.equal(CITY_SPECIALTIES.length, 592);
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 592, 'id 全局唯一');
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 592, '名称全局唯一');
+test('单 42 Life：CITY_SPECIALTIES.length === 594，赛里木湖 2 条专属伴手礼分档与价格', () => {
+  assert.equal(CITY_SPECIALTIES.length, 594);
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 594, 'id 全局唯一');
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 594, '名称全局唯一');
   const own = CITY_SPECIALTIES.filter((s) => s.city === '赛里木湖');
   assert.equal(own.length, 2, '赛里木湖应恰好 2 条专属伴手礼');
   assert.deepEqual(specialtiesForCity('赛里木湖').filter((s) => s.city === '赛里木湖').length, 2);

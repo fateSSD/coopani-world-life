@@ -828,6 +828,8 @@ export interface JobCycleProgressEntry {
   startedDay?: string;
   expiresDay?: string;
   windowDays?: number;
+  /** 带薪休假同日幂等顺延标记（YYYY-MM-DD，同日只顺延 1 次）。 */
+  lastExtendedOnDay?: string;
 }
 
 export interface JobCycleLastAwardedEntry {
@@ -1072,16 +1074,19 @@ export function jobCycleSpecByGroupKey(
   return null;
 }
 
+export type ResolvedJobCycleEntry = JobCycleProgressEntry & Required<Pick<JobCycleProgressEntry, 'shiftsDone' | 'startedAtMs' | 'expiresAtMs' | 'startedDay' | 'expiresDay' | 'windowDays'>>;
+
 /** 统一解析/无损迁移单条周期进度（老档缺自然日键时取 `max(oldExpireDay, naturalEndDay)` 绝不吞进度）。 */
 export function resolveJobCycleEntry(
   groupKey: string,
   entry: JobCycleProgressEntry,
   spec?: JobCycleBonusSpec | null,
-): Required<JobCycleProgressEntry> {
+): ResolvedJobCycleEntry {
   const shiftsDone = Math.max(1, Math.round(Number(entry.shiftsDone) || 1));
   const startedAtMs = Number.isFinite(entry.startedAtMs) ? entry.startedAtMs : Date.now();
   const rawExpiresAtMs = Number.isFinite(entry.expiresAtMs) ? entry.expiresAtMs : startedAtMs;
   const resolvedSpec = spec === undefined ? jobCycleSpecByGroupKey(groupKey)?.spec ?? null : spec;
+  const lastExt = isValidDayKey(entry.lastExtendedOnDay) ? { lastExtendedOnDay: entry.lastExtendedOnDay } : {};
 
   if (isValidDayKey(entry.startedDay) && isValidDayKey(entry.expiresDay)) {
     const startedDay = entry.startedDay;
@@ -1097,6 +1102,7 @@ export function resolveJobCycleEntry(
       startedDay,
       expiresDay,
       windowDays,
+      ...lastExt,
     };
   }
 
@@ -1116,6 +1122,7 @@ export function resolveJobCycleEntry(
     startedDay,
     expiresDay,
     windowDays,
+    ...lastExt,
   };
 }
 

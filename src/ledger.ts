@@ -49,7 +49,7 @@ export interface LedgerRecordV2 {
 
 export function inferCategoryFromSource(source: string, purpose?: string): LedgerCategory {
   const s = String(purpose || source || '').toLowerCase();
-  if (s.includes('job_cycle_bonus') || s.includes('work')) return 'work';
+  if (s.includes('job_cycle_bonus') || s.includes('paid_leave') || s.includes('career_leave') || s.includes('work')) return 'work';
   if (s.includes('stall') || s.includes('buyback')) return 'stall';
   if (s.includes('farm') || s.includes('ranch') || s.includes('fertilizer') || s.includes('feed')) return 'farm_ranch';
   if (s.includes('comp')) return 'competition';

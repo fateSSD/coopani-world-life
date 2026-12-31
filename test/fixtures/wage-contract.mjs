@@ -13,7 +13,11 @@ export function wageTools(tools, revert = false) {
     if (work) {
       if (revert) {
         description = '去上班挣钱（work，每天一次，按工种占完整工时）、查可接与待解锁工种（list）或切换常做职业（switch）。不填 what 查看清单或沿用上次活。';
-        assert.deepEqual(p.action.enum.splice(3), ['wage_status', 'cancel_record']);
+        const tail = p.action.enum.splice(3);
+        assert.ok(
+          JSON.stringify(tail) === JSON.stringify(['wage_status', 'cancel_record'])
+          || JSON.stringify(tail) === JSON.stringify(['leave', 'wage_status', 'cancel_record']),
+        );
         p.action.description = 'work(默认)/list/switch';
         delete p.shift_key;
         delete p.confirm;
@@ -59,13 +63,40 @@ export function applyCopy3174(text, revert = false) {
   return text;
 }
 
+export function applyPaidLeaveCopy(text, revert = false) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const oldDesc = JSON.stringify('默认每日一整班。what岗名/号，空查或沿用。list加job_id估薪和额度（优先，错则拒）。switch换岗。wage_status只读查班。cancel_record须明确弃旧班，原键+confirm=true，无补退。');
+  const newDesc = JSON.stringify('默认每日一整班。what岗名/号，空查或沿用。list加job_id估薪和额度（优先，错则拒）。switch换岗。leave带薪假(月8天)。wage_status只读查班。cancel_record须明确弃旧班，原键+confirm=true，无补退。');
+  const oldEnum = [
+    '              "switch",',
+    '              "wage_status",',
+  ].join(eol);
+  const newEnum = [
+    '              "switch",',
+    '              "leave",',
+    '              "wage_status",',
+  ].join(eol);
+  const dFrom = revert ? newDesc : oldDesc;
+  const dTo = revert ? oldDesc : newDesc;
+  assert.equal(text.split(dFrom).length, 2);
+  text = text.replace(dFrom, dTo);
+  const eFrom = revert ? newEnum : oldEnum;
+  const eTo = revert ? oldEnum : newEnum;
+  assert.equal(text.split(eFrom).length, 2);
+  return text.replace(eFrom, eTo);
+}
+
 export function assertWageSnapshot(file, bytes) {
   if (file !== 'describe.json') return assertScheduleSnapshot(file, bytes);
   const crlf = bytes.includes(13);
   assert.equal(createHash('sha256').update(bytes).digest('hex'), crlf
+    ? 'f36a53d9bca6cfdaa1b170155711baa5402ff38d3f4847c5acf7845074a4f4a5'
+    : '2665272dadf5f18b99443ac5d09637789edbf1b33e477fb76fa1d9f4ec610089');
+  const prev3174 = Buffer.from(applyPaidLeaveCopy(bytes.toString('utf8'), true));
+  assert.equal(createHash('sha256').update(prev3174).digest('hex'), crlf
     ? '0c418db06d2980a5c719a54f6c8abf2fe4753d7ecb67dfbe11bb48ed232f31b1'
     : '4117b1973e297a8e44e38495580323cbf1e7c959ec035ad4f614bf0cdc149c95');
-  const prev3173 = Buffer.from(applyCopy3174(bytes.toString('utf8'), true));
+  const prev3173 = Buffer.from(applyCopy3174(prev3174.toString('utf8'), true));
   assert.equal(createHash('sha256').update(prev3173).digest('hex'), crlf
     ? '2397fb3b2104eaf960a9da2a5975059354450de5d7baa63e8a9efa1eb9dc7708'
     : '32de40402f01e2ba690dc90eb29b456dd0d6324b05c206ce94306cb3b9b77a3c');

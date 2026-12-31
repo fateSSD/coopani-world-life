@@ -17,7 +17,12 @@ import {
   type CareerIdentity, type CareerQualityGrade, type CareerShiftHistoryItem, type DlcCareerState,
 } from './dlc-career-types.ts';
 import type { CareerActionResult } from './dlc-career-school.ts';
-import { CRITICAL, LOW, applyControlledCareerGrowth, busyRefusal, careerWorkDecay, computeEffectivePassives, isBusy, payrollReviewText, type AdvanceExt, type LifeState, type SkillDomain } from './state.ts';
+import {
+  CRITICAL, LOW, PAID_LEAVE_MONTHLY_LIMIT, applyControlledCareerGrowth, applyPaidLeave, busyRefusal, careerWorkDecay,
+  computeEffectivePassives, getPaidLeaveBaselineStatus, getPaidLeaveMonthStats, isBusy, isPaidLeaveDay, isWeekendDayKey,
+  payrollReviewText, recordCompletedWorkBaseline,
+  type AdvanceExt, type LifeState, type PaidLeaveAcademyAdapter, type PaidLeaveResult, type PaidLeaveView, type SkillDomain,
+} from './state.ts';
 import { creditWallet, debitWallet } from './wallet.ts';
 import { directWhaleForCareerShift, formatShiftPay, splitShiftPay, type DirectWhaleInfo } from './jobs.ts';
 
@@ -621,12 +626,43 @@ export function careerWageText(h: CareerShiftHistoryItem): string {
     + `，周期奖 ¥${h.cycleBonus}，续班 ¥${h.overtimePay}，已垫材料 ¥${h.materialCost}，净得 ¥${h.netPay}。`;
 }
 
+/** 计算职业学院正式班的标准达标净日薪（不含周期奖、随机品质波动与续班；core-intense 折算同专业 core-normal）。 */
+export function careerStandardNetPay(c: DlcCareerState | undefined, shift: CareerActiveShift): number {
+  let targetShift = shift;
+  let matCost = shift.materialPaid;
+  if (shift.tier === 'core' && shift.mode === 'intense') {
+    const normalTpl = shiftTemplate(shift.major, `${shift.major}-core-normal`);
+    if (normalTpl) {
+      targetShift = {
+        ...shift,
+        shiftId: normalTpl.id,
+        mode: 'normal',
+        lockedBasePay: normalTpl.basePay,
+        materialPaid: normalTpl.materialCost,
+      };
+      matCost = normalTpl.materialCost;
+    }
+  }
+  const { rows, target } = shiftPayTable(c, targetShift, 1);
+  const targetRow = rows[target === '合格' ? 1 : 2];
+  const standardGross = targetRow?.wage?.standard ?? targetRow?.gross ?? 0;
+  return Math.max(0, Math.round(standardGross - matCost));
+}
+
 /** 基础班完工：结算工钱、幂等写回成长、计周期奖与当月正式班数、加疲劳。 */
 function completeShiftBase(state: LifeState, c: DlcCareerState, shift: CareerActiveShift, nowMs: number, rng: () => number, notes: CareerNote[]): void {
   const tpl = shiftTemplate(shift.major, shift.shiftId)!;
   const spec = majorSpec(shift.major)!;
   const pay = settleShiftPay(c, shift, rng(), 1);
   const major = shift.major;
+  recordCompletedWorkBaseline(state, {
+    dayKey: shift.startedDay,
+    source: 'career',
+    jobId: shift.shiftId,
+    jobName: tpl.name,
+    standardNetPay: careerStandardNetPay(c, shift),
+    place: 'home',
+  });
   applyControlledCareerGrowth(state, `dlc-career:shift:${shift.shiftInstanceId}`, {
     skillDomain: spec.skillKey as SkillDomain,
     skillDelta: round1(0.6 * tpl.domainWorkdays),
@@ -858,7 +894,8 @@ export function quoteCareerShift(state: LifeState, spec: CareerMajorSpec, tpl: C
   const work = burden(state, now, effectiveMinutes, effectiveEnergyCost, opts.ext);
   const { net, bonus, text: preview } = shiftPayPreview(c, shift);
   const blocked = (c?.pausedAtMs != null ? '职业学院已暂停。' : careerBusyReason(state, now, '开工') ? '手头还有事，等结束后再看。' : '')
-    || (state.job.lastAt === today ? '今天已经出过工了，正式班每天只能开一次，明天再来。'
+    || (isPaidLeaveDay(state, today) ? '今天是带薪休假日，正式班明天再开。'
+      : state.job.lastAt === today ? '今天已经出过工了，正式班每天只能开一次，明天再来。'
       : !access.ok ? `「${tpl.name}」还接不了：${access.reason}。`
       : state.vitals.energy < effectiveEnergyCost ? `精力不够开这个班（需要 ${effectiveEnergyCost}），先歇一歇。`
       : (state.money.ownCash ?? 0) < tpl.materialCost ? `自有资金不够垫付材料费（¥${tpl.materialCost}），材料垫资只能用自有资金。` : '');
@@ -902,6 +939,7 @@ function quoteOvertime(state: LifeState, shift: CareerActiveShift, minutes: numb
 export function startCareerOvertime(state: LifeState, minutes: number, now: Date, opts: CareerOptions = {}): CareerActionResult {
   const nowMs = now.getTime();
   const notes = settleDlcCareerAt(state, now, opts);
+  if (isPaidLeaveDay(state, careerDayKey(nowMs))) return withNotes(notes, fail('今天是带薪休假日，不能续班。'));
   const shift = state.dlcCareer?.activeShift;
   if (!shift || shift.phase !== 'duty_break') return withNotes(notes, fail('现在不在值守班的工间休整里，不能续班。'));
   const issue = careerQuoteIssue(shift);
@@ -1064,46 +1102,169 @@ function leaveEligible(c: DlcCareerState, major: string, monthKey: string, nowMs
     || (nowMs - cert.obtainedAtMs >= LEAVE.minHeldDays * DAY_MS && domainDays(c, major) >= LEAVE.minDomainDays);
 }
 
-/** 带薪休整：¥200 入自有资金、疲劳 −25、精力 +20、6 小时好心情，5 班周期奖计数顺延不清零；当日与正式班 / 续班 / 兼职硬互斥。 */
-export function takeCareerLeave(state: LifeState, major: string, now: Date, opts: CareerOptions = {}): CareerActionResult {
-  const nowMs = now.getTime();
-  const notes = settleDlcCareerAt(state, now, opts);
-  const c = ensureDlcCareerState(state, nowMs);
-  const today = careerDayKey(nowMs);
-  const monthKey = today.slice(0, 7);
-  const busy = careerBusyReason(state, now, '带薪休整');
-  if (busy) return withNotes(notes, fail(busy));
-  if (c.leave.leaveDays.includes(today)) return withNotes(notes, fail('今天已经是带薪休整日了。'));
-  const partToday = c.partTime.dateKey === today ? c.partTime.completedIds.length : 0;
-  if (state.job.lastAt === today || partToday > 0) return withNotes(notes, fail('今天已经出过正式班或做过兼职，不能再请带薪休整。'));
-  const quota = careerLeaveQuota(state);
-  const used = c.leave.monthKey === monthKey ? c.leave.usedTotal : 0;
-  if (quota.days === 0 || used >= quota.days || used >= 5) {
-    return withNotes(notes, fail(`本月的带薪休整额度不够了（资质点 ${quota.points}，每月 ${quota.days} 天，已休 ${used} 天）。`));
-  }
-  const eligible = major || CAREER_LAUNCH_MAJORS.find((m) => leaveEligible(c, m, monthKey, nowMs)) || '';
-  if (!leaveEligible(c, eligible, monthKey, nowMs)) {
-    return withNotes(notes, fail('请带薪休整需要对应专业的正式资格，并且本月已完成至少 1 个该专业正式班，或资格已持有 ≥7 天且本专业工龄 ≥5 天。'));
-  }
-  state.job.lastAt = today;
-  // 跨专业自然月累计：已休天数不追缴，升级后按新额度补差
-  c.leave = {
-    monthKey, usedTotal: used + 1,
-    usedByMajor: { ...(c.leave.monthKey === monthKey ? c.leave.usedByMajor : {}), [eligible]: (c.leave.monthKey === monthKey ? c.leave.usedByMajor[eligible] ?? 0 : 0) + 1 },
-    leaveDays: [...c.leave.leaveDays, today].slice(-40),
-    activeMajorKey: eligible,
+/** 构建只读带薪休假视图（供面板与提示层共用，严格不懒创建 dlcCareer）。 */
+export function buildPaidLeaveView(
+  state: LifeState,
+  todayKey: string,
+  opts?: { dlcCareerAcademyEnabled?: boolean; nowMs?: number },
+): PaidLeaveView {
+  const stats = getPaidLeaveMonthStats(state, todayKey);
+  const baseStatus = getPaidLeaveBaselineStatus(state, todayKey);
+  const dlcAcademyEnabled = Boolean(opts?.dlcCareerAcademyEnabled);
+  const c = dlcAcademyEnabled ? state.dlcCareer : undefined;
+  const quota = dlcAcademyEnabled ? careerLeaveQuota(state) : { points: 0, days: 0 };
+  const academyBoostCap = Math.min(quota.days, 5);
+  const plBoost = state.job?.paidLeave?.monthKey === stats.monthKey ? state.job.paidLeave.academyBoostUsed : 0;
+  const dlcBoost = c?.leave?.monthKey === stats.monthKey ? Math.max(0, Math.round(Number(c.leave.usedTotal) || 0)) : 0;
+  const academyBoostUsed = dlcAcademyEnabled ? Math.min(academyBoostCap || 5, Math.max(plBoost, dlcBoost)) : 0;
+  const nowMs = opts?.nowMs ?? Date.now();
+  const academyEligible = Boolean(
+    dlcAcademyEnabled
+    && c
+    && academyBoostCap > 0
+    && CAREER_LAUNCH_MAJORS.some((m) => leaveEligible(c, m, stats.monthKey, nowMs)),
+  );
+  const academyBoostHasSlot = academyEligible && academyBoostUsed < academyBoostCap;
+  const referencePay = baseStatus.valid
+    ? (academyBoostHasSlot ? Math.max(baseStatus.baseline!.standardNetPay, LEAVE.pay) : baseStatus.baseline!.standardNetPay)
+    : (academyBoostHasSlot ? LEAVE.pay : null);
+  return {
+    monthKey: stats.monthKey,
+    todayKey,
+    limit: PAID_LEAVE_MONTHLY_LIMIT,
+    used: stats.used,
+    remaining: stats.remaining,
+    daysThisMonth: stats.daysThisMonth,
+    isLeaveToday: isPaidLeaveDay(state, todayKey),
+    isWeekend: isWeekendDayKey(todayKey),
+    referencePay,
+    baselineValid: baseStatus.valid,
+    baselineExpired: baseStatus.expired,
+    baselineJobName: baseStatus.baseline?.jobName ?? '',
+    baselineDayKey: baseStatus.baseline?.dayKey ?? '',
+    dlcAcademyEnabled,
+    academyBoostCap,
+    academyBoostUsed,
+    academyEligible,
   };
-  creditWallet(state, LEAVE.pay, 'own', { countAsEarned: true });
-  c.fatigue.byMajor[eligible] = clamp100(fatigueOf(c, eligible) - LEAVE.fatigue);
-  state.vitals.energy = clamp100(state.vitals.energy + LEAVE.energy);
-  state.moodlets = [...state.moodlets, {
-    id: `m-career-leave-${today}`, source: 'career_leave', text: '带薪休整了一天，松快多了', kind: 'good',
-    expiresAt: new Date(nowMs + LEAVE.moodHours * HOUR_MS).toISOString(),
+}
+
+/** 统一月度 8 天带薪休假执行器：融合三期职业学院前 2/3/5 次休整增益，共享同一 8 天硬顶与当日互斥锁。 */
+export function applyUnifiedPaidLeave(
+  state: LifeState,
+  now: Date,
+  opts: {
+    dayKey?: string;
+    phase?: 'home' | 'staying' | 'traveling';
+    wakeHm?: string;
+    dlcCareerAcademyEnabled?: boolean;
+    preferredMajor?: string;
+    fromCareerTool?: boolean;
+    careerOpts?: CareerOptions;
+  } = {},
+): PaidLeaveResult & { notes?: CareerNote[]; ledger?: CareerActionResult['ledger'] } {
+  const nowMs = now.getTime();
+  const dlcEnabled = Boolean(opts.dlcCareerAcademyEnabled);
+  const notes = dlcEnabled && state.dlcCareer ? settleDlcCareerAt(state, now, opts.careerOpts ?? {}) : [];
+  const today = opts.dayKey && /^\d{4}-\d{2}-\d{2}$/.test(opts.dayKey) ? opts.dayKey : careerDayKey(nowMs);
+  const monthKey = today.slice(0, 7);
+
+  let academy: PaidLeaveAcademyAdapter | undefined;
+  if (dlcEnabled && state.dlcCareer) {
+    const c = state.dlcCareer;
+    const quota = careerLeaveQuota(state);
+    const tierCap = Math.min(quota.days, 5);
+    const plBoost = state.job?.paidLeave?.monthKey === monthKey ? state.job.paidLeave.academyBoostUsed : 0;
+    const dlcBoost = c.leave.monthKey === monthKey ? Math.max(0, Math.round(Number(c.leave.usedTotal) || 0)) : 0;
+    const boostUsed = Math.max(plBoost, dlcBoost);
+    const pref = String(opts.preferredMajor ?? '').trim();
+    const eligibleMajor = pref
+      ? (leaveEligible(c, pref, monthKey, nowMs) ? pref : null)
+      : (CAREER_LAUNCH_MAJORS.find((m) => leaveEligible(c, m, monthKey, nowMs)) ?? null);
+    let rejectReason = '';
+    if (tierCap === 0 || boostUsed >= tierCap || boostUsed >= 5) {
+      rejectReason = `本月的带薪休整额度不够了（资质点 ${quota.points}，每月 ${quota.days} 天，已休 ${boostUsed} 天）。`;
+    } else if (!eligibleMajor) {
+      rejectReason = '请带薪休整需要对应专业的正式资格，并且本月已完成至少 1 个该专业正式班，或资格已持有 ≥7 天且本专业工龄 ≥5 天。';
+    }
+    academy = {
+      enabled: true,
+      tierCap,
+      boostUsed,
+      eligibleMajor,
+      eligibleMajorLabel: eligibleMajor ? majorLabel(eligibleMajor) : undefined,
+      fallbackPay: LEAVE.pay,
+      rejectReason,
+      applyBoost: (day: string, mKey: string, ms: number) => {
+        if (!eligibleMajor) return;
+        const prevUsedByMajor = c.leave.monthKey === mKey ? c.leave.usedByMajor : {};
+        c.leave = {
+          monthKey: mKey,
+          usedTotal: boostUsed + 1,
+          usedByMajor: { ...prevUsedByMajor, [eligibleMajor]: (prevUsedByMajor[eligibleMajor] ?? 0) + 1 },
+          leaveDays: Array.from(new Set([...c.leave.leaveDays, day])).sort().slice(-40),
+          activeMajorKey: eligibleMajor,
+        };
+        c.fatigue.byMajor[eligibleMajor] = clamp100(fatigueOf(c, eligibleMajor) - LEAVE.fatigue);
+        state.vitals.energy = clamp100(state.vitals.energy + LEAVE.energy);
+        state.moodlets = state.moodlets.filter((m) => m.id !== `m-career-leave-${day}`);
+        state.moodlets.push({
+          id: `m-career-leave-${day}`,
+          source: 'career_leave',
+          text: '带薪休整了一天，松快多了',
+          kind: 'good',
+          expiresAt: new Date(ms + LEAVE.moodHours * HOUR_MS).toISOString(),
+        });
+      },
+    };
+  } else if (dlcEnabled && opts.fromCareerTool) {
+    const quota = careerLeaveQuota(state);
+    academy = {
+      enabled: true,
+      tierCap: 0,
+      boostUsed: 0,
+      eligibleMajor: null,
+      fallbackPay: LEAVE.pay,
+      rejectReason: `本月的带薪休整额度不够了（资质点 ${quota.points}，每月 ${quota.days} 天，已休 0 天）。`,
+      applyBoost: () => {},
+    };
+  }
+
+  const res = applyPaidLeave(state, now, {
+    dayKey: today,
+    phase: opts.phase,
+    wakeHm: opts.wakeHm,
+    academy,
+    fromCareerTool: opts.fromCareerTool,
+  });
+
+  if (!res.ok) {
+    return { ...res, notes };
+  }
+  const ledger: CareerActionResult['ledger'] = [{
+    kind: 'income',
+    amount: res.pay,
+    payee: '雇主',
+    note: res.note,
+    purpose: res.purpose,
   }];
+  return { ...res, notes, ledger };
+}
+
+/** 带薪休整（统一走 8 天带薪休假核心逻辑，优先将传入专业作为学院休整增益归属）。 */
+export function takeCareerLeave(state: LifeState, major: string, now: Date, opts: CareerOptions = {}): CareerActionResult {
+  const res = applyUnifiedPaidLeave(state, now, {
+    dlcCareerAcademyEnabled: true,
+    preferredMajor: major,
+    fromCareerTool: true,
+    careerOpts: opts,
+  });
+  const notes = res.notes ?? [];
+  if (!res.ok) return withNotes(notes, fail(res.reason ?? '暂时不能请带薪休整。'));
   return withNotes(notes, {
     ok: true,
-    text: `在「${majorLabel(eligible)}」名下请了 1 天带薪休整：收入 ¥${LEAVE.pay}，疲劳 −${LEAVE.fatigue}，精力 +${LEAVE.energy}。今天不能再接正式班或兼职；本月已休 ${used + 1}/${Math.min(quota.days, 5)} 天。`,
-    ledger: [{ kind: 'income', amount: LEAVE.pay, payee: '雇主', note: `带薪休整：${majorLabel(eligible)}`, purpose: 'career_leave' }],
+    text: res.text,
+    ledger: res.ledger,
   });
 }
 
@@ -1111,9 +1272,9 @@ export function takeCareerLeave(state: LifeState, major: string, now: Date, opts
 /* 每日兼职                                                            */
 /* ------------------------------------------------------------------ */
 
-/** 今日还能接几单兼职：带薪休整日 0；已出正式班 1；普通日 2。 */
+/** 今日还能接几单兼职：带薪休假日 0；已出正式班 1；普通日 2。 */
 function partTimeLeft(state: LifeState, c: DlcCareerState | undefined, today: string): number {
-  if (c?.leave.leaveDays.includes(today)) return 0;
+  if (isPaidLeaveDay(state, today)) return 0;
   const done = c && c.partTime.dateKey === today ? c.partTime.completedIds.length : 0;
   return Math.max(0, (state.job.lastAt === today ? PART_TIME_DAILY_AFTER_SHIFT : PART_TIME_DAILY) - done);
 }
@@ -1125,7 +1286,7 @@ export function startCareerPartTime(state: LifeState, offerId: string, now: Date
   const busy = careerBusyReason(state, now, '做兼职');
   if (busy) return withNotes(notes, fail(busy));
   const today = careerDayKey(nowMs);
-  if (state.dlcCareer?.leave.leaveDays.includes(today)) return withNotes(notes, fail('今天是带薪休整日，不能接兼职。'));
+  if (isPaidLeaveDay(state, today)) return withNotes(notes, fail('今天是带薪休假日，不能接兼职。'));
   const offer = careerPartTimeBoard(today).find((t) => t.id === offerId);
   if (!offer) return withNotes(notes, fail('今天的兼职板没有这一单，零点会翻新。'));
   // 同一单兼职当天只能做一次
@@ -1295,7 +1456,7 @@ export function buildCareerBoard(state: LifeState, now: Date, opts: CareerOption
 
   const offers = careerPartTimeBoard(today);
   const left = partTimeLeft(state, c, today);
-  lines.push(`■ 今日兼职（仅计本地自有资金；${c?.leave.leaveDays.includes(today) ? '带薪休整日不能接' : `今天还能接 ${left} 单`}）：`);
+  lines.push(`■ 今日兼职（仅计本地自有资金；${isPaidLeaveDay(state, today) ? '带薪休假日不能接' : `今天还能接 ${left} 单`}）：`);
   const partTime = offers.map(t => {
     const work = burden(state, now, t.minutes, t.energyCost, opts.ext);
     const blocked = careerBusyReason(state, now, '做兼职') ? '忙碌中' : (left <= 0 ? '今日无名额'
@@ -1322,7 +1483,7 @@ export function buildCareerBoard(state: LifeState, now: Date, opts: CareerOption
   }
   lines.push(starter.text, `${CAREER_TOOL_BRIDGE.id} 便携工具桥接架 ¥${CAREER_TOOL_BRIDGE.price}，购装时传所选专业与工具编号。`);
   if (tips.length === 0 && c && CAREER_LAUNCH_MAJORS.some(major => fatigueOf(c, major, today) >= 60)) tips.push('有专业的疲劳已经偏高，接活会按九折或八五折折薪，先歇一歇或做点兼职。');
-  if (tips.length < 2 && !shift && !exam && !offer && !c?.leave.leaveDays.includes(today) && quota.days > used && state.job.lastAt !== today) {
+  if (tips.length < 2 && !shift && !exam && !offer && !isPaidLeaveDay(state, today) && quota.days > used && state.job.lastAt !== today) {
     if (CAREER_LAUNCH_MAJORS.some((m) => c && leaveEligible(c, m, today.slice(0, 7), nowMs))) tips.push(`本月还能带薪休整 ${Math.min(quota.days, 5) - used} 天，休整日有 ¥${LEAVE.pay} 工资并大幅降疲劳。`);
   }
   if (tips.length < 2 && state.vitals.energy < 12) tips.push('精力偏低，先吃点东西或歇一歇。');

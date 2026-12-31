@@ -370,9 +370,9 @@ test('DLC3-2.9 dlc3-delta ≤ 1,800 / 600；def-22 / full-25 / all-28 达标且�
     };
     const closedTools = Object.values(closed);
     assert.deepEqual(closedTools.map((t) => t.length), [20, 23, 26]);
-    assert.deepEqual(closedTools.map((t) => payloadOf(t).length), [18_510, 19_561, 21_454], '关闭态字符数与提前开席扩展基线一致');
+    assert.deepEqual(closedTools.map((t) => payloadOf(t).length), [18_532, 19_583, 21_476], '关闭态字符数与月度 8 天带薪假基线一致');
     assert.deepEqual(closedTools.map((t) => estTokens(payloadOf(wageTools(t, true)))), [5918, 6279, 6895]);
-    assert.deepEqual(closedTools.map((t) => estTokens(payloadOf(t))), [5897, 6262, 6878]);
+    assert.deepEqual(closedTools.map((t) => estTokens(payloadOf(t))), [5905, 6271, 6886]);
     for (const tools of closedTools) assert.equal(tools.some((t) => t.name === 'life_career' || t.name === 'life_school'), false);
     const open = {
       def: mk({ ...on, dlcCareerAcademyEnabled: true }),
@@ -381,9 +381,9 @@ test('DLC3-2.9 dlc3-delta ≤ 1,800 / 600；def-22 / full-25 / all-28 达标且�
     };
     const openTools = Object.values(open);
     assert.deepEqual(openTools.map((t) => t.length), [22, 25, 28]);
-    assert.deepEqual(openTools.map((t) => payloadOf(t).length), [20_182, 21_233, 23_126]);
+    assert.deepEqual(openTools.map((t) => payloadOf(t).length), [20_204, 21_255, 23_148]);
     assert.deepEqual(openTools.map((t) => estTokens(payloadOf(wageTools(t, true)))), [6454, 6815, 7430]);
-    assert.deepEqual(openTools.map((t) => estTokens(payloadOf(t))), [6432, 6798, 7413]);
+    assert.deepEqual(openTools.map((t) => estTokens(payloadOf(t))), [6441, 6807, 7422]);
     const single = payloadOf([open.all.at(-1)]);
     assert.equal(single.length, 953, `life_career 净荷 chars ${single.length}`);
     assert.equal(estTokens(single), 306);
@@ -481,6 +481,8 @@ test('DLC3-2.2 带薪休整：资质点 2/3/5 → 每月 2/3/5 天且硬顶 5；
   stale.dlcCareer.monthlyFormalShifts = { monthKey: '2026-11', byMajor: { craft: 1 } };
   assert.equal(takeCareerLeave(stale, 'craft', leaveDay, { rng: PASS }).ok, true, '上月出的班不算，但老资格 + 工龄 ≥5 天仍可休整');
   stale.dlcCareer.leave = { monthKey: '2026-12', usedTotal: 0, usedByMajor: {}, leaveDays: [] };
+  stale.job.lastAt = '';
+  stale.job.paidLeave = undefined;
   stale.dlcCareer.domainWorkdays.craft = 4;
   assert.match(takeCareerLeave(stale, 'craft', leaveDay, { rng: PASS }).reason, /正式班|工龄/);
   const freshCert = ready();
