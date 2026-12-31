@@ -138,13 +138,145 @@ export function applyPartyPhoto3181Copy(text, revert = false) {
   return text.replace(sFrom, sTo);
 }
 
+export function applyCertifyEvents3181Copy(text, revert = false) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const anchor = [
+    '      "tags": [',
+    '        "snapshot"',
+    '      ]',
+    '    }',
+    '  ],',
+    '  "prompts": [',
+  ].join(eol);
+  const addedBlock = [
+    '      "tags": [',
+    '        "snapshot"',
+    '      ]',
+    '    },',
+    '    {',
+    '      "type": "life.market",',
+    '      "description": {',
+    '        "zh": "小店成交、驻唱应征与门票分成通知",',
+    '        "en": "Shop orders, gig bookings, and royalty notifications"',
+    '      },',
+    '      "trigger": "debounce",',
+    '      "tags": [',
+    '        "snapshot"',
+    '      ]',
+    '    },',
+    '    {',
+    '      "type": "life.party",',
+    '      "description": {',
+    '        "zh": "邻里异步聚会来宾入席与收席纪要",',
+    '        "en": "Neighborhood party guest arrival and settlement summary"',
+    '      },',
+    '      "trigger": "debounce",',
+    '      "tags": [',
+    '        "snapshot"',
+    '      ]',
+    '    },',
+    '    {',
+    '      "type": "life.curiosity",',
+    '      "description": {',
+    '        "zh": "闲暇好奇心心跳主动唤醒（默认关闭为本地影子观察）",',
+    '        "en": "Optional idle curiosity wake-up (shadow-only by default)"',
+    '      },',
+    '      "trigger": "debounce",',
+    '      "tags": [',
+    '        "snapshot"',
+    '      ]',
+    '    },',
+    '    {',
+    '      "type": "life.ad_board",',
+    '      "description": {',
+    '        "zh": "鱼市街口在投招贴搭车提示",',
+    '        "en": "Active fish-market street ad board notice"',
+    '      },',
+    '      "trigger": "piggyback"',
+    '    },',
+    '    {',
+    '      "type": "life.coupon_expiring",',
+    '      "description": {',
+    '        "zh": "熟客优惠券临期搭车提醒",',
+    '        "en": "Expiring shop coupon reminder"',
+    '      },',
+    '      "trigger": "piggyback"',
+    '    },',
+    '    {',
+    '      "type": "life.festival",',
+    '      "description": {',
+    '        "zh": "岁时节庆每日氛围搭车提示",',
+    '        "en": "Seasonal festival ambient notice"',
+    '      },',
+    '      "trigger": "piggyback",',
+    '      "tags": [',
+    '        "snapshot"',
+    '      ]',
+    '    },',
+    '    {',
+    '      "type": "life.city_weather",',
+    '      "description": {',
+    '        "zh": "本地城市体感天气搭车提示",',
+    '        "en": "Local city weather ambiance notice"',
+    '      },',
+    '      "trigger": "piggyback",',
+    '      "tags": [',
+    '        "snapshot"',
+    '      ]',
+    '    },',
+    '    {',
+    '      "type": "life.sleep_slice",',
+    '      "description": {',
+    '        "zh": "睡眠仲裁状态切换切片",',
+    '        "en": "Sleep arbitration state transition slice"',
+    '      },',
+    '      "trigger": "piggyback",',
+    '      "tags": [',
+    '        "snapshot"',
+    '      ]',
+    '    },',
+    '    {',
+    '      "type": "life.feature_guide",',
+    '      "description": {',
+    '        "zh": "版本上新一次性轻备忘",',
+    '        "en": "One-time version feature guide memo"',
+    '      },',
+    '      "trigger": "piggyback",',
+    '      "tags": [',
+    '        "snapshot"',
+    '      ]',
+    '    },',
+    '    {',
+    '      "type": "life.companion_rules",',
+    '      "description": {',
+    '        "zh": "二期伴居扩展开启态规则补充",',
+    '        "en": "Dynamic rules notice when phase-2 companion DLC is enabled"',
+    '      },',
+    '      "trigger": "piggyback",',
+    '      "tags": [',
+    '        "snapshot"',
+    '      ]',
+    '    }',
+    '  ],',
+    '  "prompts": [',
+  ].join(eol);
+  const from = revert ? addedBlock : anchor;
+  const to = revert ? anchor : addedBlock;
+  assert.equal(text.split(from).length, 2);
+  return text.replace(from, to);
+}
+
 export function assertWageSnapshot(file, bytes) {
   if (file !== 'describe.json') return assertScheduleSnapshot(file, bytes);
   const crlf = bytes.includes(13);
   assert.equal(createHash('sha256').update(bytes).digest('hex'), crlf
+    ? '2d28874eb6511006243792e19270f43d4117c3e291b3327ad0f5b6eef1083753'
+    : 'a3679bdf4814ef6d1cf2a27d0891c1c80a5ef844375e8873f5e11e82563c5900');
+  const prevCertify = Buffer.from(applyCertifyEvents3181Copy(bytes.toString('utf8'), true));
+  assert.equal(createHash('sha256').update(prevCertify).digest('hex'), crlf
     ? '3c7f3cfee8cd56d77da028a61e771542e70f0cc08ec443ba00dcae090471dd12'
     : 'dcb1532f322e2e606c61a176c504adaf97e7d0dfa3f68ac9c85d264594e3200b');
-  const prevGuide3181 = Buffer.from(applyPartyPhoto3181Copy(bytes.toString('utf8'), true));
+  const prevGuide3181 = Buffer.from(applyPartyPhoto3181Copy(prevCertify.toString('utf8'), true));
   assert.equal(createHash('sha256').update(prevGuide3181).digest('hex'), crlf
     ? '7812d5878bde7c96d63ffb8bbb83809f23efbcfdb759dd87634fac1e32cb0e95'
     : '8142679087e9aa01cb4747e0917bae448a246aee5b01063a28ab4b5746c8f353');

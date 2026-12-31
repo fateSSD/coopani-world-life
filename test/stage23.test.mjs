@@ -320,9 +320,10 @@ test('三期服务端多值容灾与 L2 报到/黑板报/带 uid 下单全链路
     assert.equal(joinCalls[0].uid, fakeUid);
     assert.equal(joinCalls[0].pet, '小青鱼');
 
-    // relation 面板 & vars 应带出黑板报
+    // relation 面板带出黑板报原文，但 envPromptVars 严格防注入仅输出计数提示
     const vars = world.envPromptVars();
-    assert.match(vars['life.bulletin'], /桂花糕/);
+    assert.match(vars['life.bulletin'], /本城有 2 条新公告/);
+    assert.doesNotMatch(vars['life.bulletin'], /桂花糕/);
     const rel = await world.webUi().invoke('relation', 'snapshot');
     assert.equal(rel.bulletin.length, 2);
     assert.ok(world.otherStallsCache.some((s) => s.id === 'st-9'), '黑板有消息也必须实际收到摊位商品');

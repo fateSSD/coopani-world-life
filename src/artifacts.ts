@@ -66,9 +66,12 @@ export function isValidArtifactId(id: unknown): id is string {
     && ARTIFACT_ID_RE.test(id);
 }
 
+export const ARTIFACTS_DIR_NAME = 'life-artifacts';
+const LEGACY_ARTIFACTS_DIR_NAME = 'artifacts';
+
 export function artifactFilePath(dataDir: string, id: string): string | null {
   if (!isValidArtifactId(id)) return null;
-  return join(dataDir, 'artifacts', `${id}.md`);
+  return join(dataDir, ARTIFACTS_DIR_NAME, `${id}.md`);
 }
 
 function sanitizeMetaLine(v: unknown, max: number): string {
@@ -114,7 +117,8 @@ function checkArtifactsDir(
   opts?: { create?: boolean },
 ): { ok: true; dir: string; realDir: string | null; exists: boolean } | ArtifactFailure {
   const baseLex = resolve(dataDir);
-  const dir = join(baseLex, 'artifacts');
+  const dir = join(baseLex, ARTIFACTS_DIR_NAME);
+  const legacyDir = join(baseLex, LEGACY_ARTIFACTS_DIR_NAME);
   let baseStat = null;
   try {
     baseStat = lstatSync(baseLex);
@@ -139,6 +143,22 @@ function checkArtifactsDir(
     }
   }
   if (!dirStat) {
+    // 启动/首次访问平滑迁移：仅当新目录不存在且旧 artifacts 为真实目录（非符号链接/重解析点）时无损迁至 life-artifacts
+    let legacyStat = null;
+    try { legacyStat = lstatSync(legacyDir); } catch { legacyStat = null; }
+    if (legacyStat && !legacyStat.isSymbolicLink() && legacyStat.isDirectory()) {
+      const realLegacy = realPathOf(legacyDir);
+      if (isSamePath(realLegacy, join(realBase, LEGACY_ARTIFACTS_DIR_NAME)) && isInside(realBase, realLegacy)) {
+        try {
+          renameSync(legacyDir, dir);
+          dirStat = lstatSync(dir);
+        } catch {
+          dirStat = null;
+        }
+      }
+    }
+  }
+  if (!dirStat) {
     if (!opts?.create) return { ok: true, dir, realDir: null, exists: false };
     try {
       mkdirSync(dir, { recursive: true });
@@ -152,15 +172,15 @@ function checkArtifactsDir(
     }
   }
   if (dirStat.isSymbolicLink()) {
-    return unsafe('artifacts 目录是符号链接/重解析点，拒绝读写外部作品。');
+    return unsafe('life-artifacts 目录是符号链接/重解析点，拒绝读写外部作品。');
   }
   if (!dirStat.isDirectory()) {
-    return unsafe('artifacts 路径不是普通目录，拒绝读写。');
+    return unsafe('life-artifacts 路径不是普通目录，拒绝读写。');
   }
   const realDir = realPathOf(dir);
   const realBaseNow = realBaseOf();
-  if (!isSamePath(realDir, join(realBaseNow, 'artifacts')) || !isInside(realBaseNow, realDir)) {
-    return unsafe('artifacts 目录真实路径越出真实 dataDir（疑似 junction/重解析点），已拒绝访问。');
+  if (!isSamePath(realDir, join(realBaseNow, ARTIFACTS_DIR_NAME)) || !isInside(realBaseNow, realDir)) {
+    return unsafe('life-artifacts 目录真实路径越出真实 dataDir（疑似 junction/重解析点），已拒绝访问。');
   }
   return { ok: true, dir, realDir, exists: true };
 }

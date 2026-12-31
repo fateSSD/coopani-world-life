@@ -1629,12 +1629,12 @@ export interface TownDeal {
 }
 
 /**
- * 读取本机 `dataDir/meet-uid.txt`；若只装了 life 未装 journey，则自动生成并复用本机 `dataDir/life-town-uid.txt`
+ * 读取本机 `dataDir/journey-meet-uid.txt` 或兼容 `meet-uid.txt`；若只装了 life 未装 journey，则自动生成并复用本机 `dataDir/life-town-uid.txt`
  * （绝不进云盘备份，防止双机同 id 串档案）。
  */
 export function readMeetUid(dataDir: string): string {
   if (!dataDir) return '';
-  for (const name of ['meet-uid.txt', 'life-town-uid.txt']) {
+  for (const name of ['journey-meet-uid.txt', 'meet-uid.txt', 'life-town-uid.txt']) {
     try {
       const raw = readFileSync(join(dataDir, name), 'utf8').trim();
       if (/^[a-f0-9]{20,64}$/i.test(raw)) return raw;

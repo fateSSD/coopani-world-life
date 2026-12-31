@@ -163,8 +163,21 @@ function atomicWriteText(targetPath: string, content: string): void {
   renameSync(tmpPath, targetPath);
 }
 
+export const MODS_DIR_NAME = 'life-mods';
+const LEGACY_MODS_DIR_NAME = 'mods';
+
 export function modsRootDir(dataDir: string): string {
-  return join(dataDir, 'mods');
+  const target = join(dataDir, MODS_DIR_NAME);
+  const legacy = join(dataDir, LEGACY_MODS_DIR_NAME);
+  if (!existsSync(target) && existsSync(legacy)) {
+    try {
+      const st = lstatSync(legacy);
+      if (!st.isSymbolicLink() && st.isDirectory()) {
+        renameSync(legacy, target);
+      }
+    } catch { /* 旧目录迁移失败不阻断读取 */ }
+  }
+  return target;
 }
 
 const MAX_CATALOG_BYTES = 2 * 1024 * 1024;

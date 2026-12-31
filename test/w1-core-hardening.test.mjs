@@ -463,7 +463,7 @@ test('P0-5/P2/P1：协作动态零间接互醒；长便签 ID 不截断/缺身�
   // 审计轮转：.1/.2 为目录导致轮转失败时必须返回失败，且不得把主日志写超 128 KiB
   const bdir = mkdtempSync(join(tmpdir(), 'w1-audit-'));
   try {
-    const bad = join(bdir, 'guardrail-audit.jsonl');
+    const bad = join(bdir, 'life-guardrail-audit.jsonl');
     writeFileSync(bad, 'x'.repeat(131071));
     mkdirSync(bad + '.1'); mkdirSync(bad + '.2');
     const r = appendGuardrailAudit(bdir, { kind: 'test' });

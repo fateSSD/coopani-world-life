@@ -154,19 +154,20 @@ Invite 2–8 guests, excluding the host. The default is three. Check a pending r
 
 ## 扩展联动与本地数据
 
-- **与「大肥鱼环游世界」联动**：只读 `journey-public.json` 获取所在城市、休整期、旅途打工与结伴状态；通过 `life-public.json` 同步睡眠、可用旅费（扣除信用社未还本息，逾期归 0）、当前场景穿搭与素材库留影策略。
-- **本机数据**：`<dataDir>/life-state.json`（+ `.bak` 备份）、`life-ledger.jsonl` 与共享 `coopanion-hub-auth.json`，全部原子写入。
+- **联网端点透明说明**：默认启用版本更新检查（`registry.npmjs.org` / Hub `/v1/releases`，可通过 `updateNoticeEnabled: false` 关闭）、免 Key 实时天气（`api.open-meteo.com`，`weatherMode: "auto"`，断网自动回退内置节气天气）与按需拉取的创意工坊索引（`raw.githubusercontent.com/fateSSD/coopani-life-workshop/main/catalog.json`）；多城联机 Hub、高德天气与云端生图服务均默认留空关闭。
+- **与「大肥鱼环游世界」联动（可选，零硬依赖）**：只读 `journey-public.json` 获取所在城市、休整期、旅途打工与结伴状态；通过 `life-public.json` 广播睡眠、可用旅费、当前场景穿搭与素材库留影策略；消费 `life-spend/` 旅途扣款票据；启用共享提示词中心时可选读写 `journey-prompt-editor/v2` 与 `image-library/`。
+- **与「多宠同居 / 鱼鱼银行」联动（可选，零硬依赖）**：未安装时静默跳过；安装时分别通过 `duo-public.json` / `duo-shared-lease*.json` / `duo-coop-*.json` 与 `life-pending/` 协议目录交换合租分摊与账本回执。
+- **本机数据与隐私边界**：全部私有状态与日志带 `life-` 前缀保存在 `<dataDir>` 下（`life-state.json`、`life-ledger.jsonl`、`life-whale-ledger.jsonl`、`life-diary/`、`life-photos/`、`life-artifacts/`、`life-mods/`、`life-guardrail-audit.jsonl`、`life-curiosity-shadow.jsonl`，启动自动平滑兼容旧目录名）；联机共享凭据 `coopanion-hub-auth.json` 以 `0o600` 权限原子写入，高德与生图 Key 经宿主密钥库隔离保存。严守宿主边界，不读取宿主内部会话文件或计费日志。
+- **赞赏说明**：手账面板底部折叠区提供纯自愿作者支付宝收款码，仅在用户手动展开时按需加载。
 
 ## 开发与测试
 
-从仓库获取源码和测试。使用支持 TypeScript 的 Node 环境，准备独立测试目录与对应版本的联动依赖。当前面板入口为 `web/panel-3.17.2-e010eccb9d70.js`。安装包仅含运行文件、使用说明、示例与工坊验包工具。
+从仓库获取源码和测试。使用支持 TypeScript 的 Node 环境，准备独立测试目录与对应版本的联动依赖。当前活跃面板入口为 `web/panel-3.18.1-34e0d0b67a59.js`（历史冻结面板保留在仓库，npm 安装包仅随带当前活跃面板）。安装包仅含运行文件、使用说明、市场宣传图、示例与工坊验包工具。
 
 ```bash
-# 校验新版与冻结旧版手账面板语法
-node --check web/panel-3.17.2-e010eccb9d70.js
-node --check web/panel-3.17.1-cdcaefce3fb7.js
-node --check web/panel-3.17.0.js
-node --check web/panel-3.16.1.js
+# 校验当前活跃与冻结历史手账面板语法
+node --check web/panel-3.18.1-34e0d0b67a59.js
+node --check web/panel-3.18.1-6c8ca802de41.js
 
 # 全部单元测试与本地 mock 集成测试
 node --import tsx --test test/*.test.mjs

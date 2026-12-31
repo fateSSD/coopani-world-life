@@ -364,7 +364,7 @@ export function writeHubAuthAtomic(dataDir: string, rec: HubAuthRecord): void {
   const payload = { ...normRec, byHub };
   const tmp = `${fp}.tmp.${process.pid}.${Date.now().toString(36)}.${randomBytes(4).toString('hex')}`;
   try {
-    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
     renameSync(tmp, fp);
   } catch (err) {
     try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* ignore */ }
@@ -373,12 +373,12 @@ export function writeHubAuthAtomic(dataDir: string, rec: HubAuthRecord): void {
 }
 
 /**
- * 只读探测老服 UID（按序检查 `meet-uid.txt` → `life-town-uid.txt`）。
+ * 只读探测老服 UID（按序检查 `journey-meet-uid.txt` → `meet-uid.txt` → `life-town-uid.txt`）。
  * 绝不自行造新 uid，未建过老服 uid 时返回 undefined（避免盲传空值）。
  */
 export function probeLegacyUid(dataDir: string): string | undefined {
   if (!dataDir) return undefined;
-  for (const name of ['meet-uid.txt', 'life-town-uid.txt']) {
+  for (const name of ['journey-meet-uid.txt', 'meet-uid.txt', 'life-town-uid.txt']) {
     try {
       const raw = readFileSync(join(dataDir, name), 'utf8').trim();
       if (/^[a-f0-9]{16,64}$/i.test(raw)) return raw;

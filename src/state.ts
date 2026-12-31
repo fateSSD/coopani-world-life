@@ -1842,7 +1842,7 @@ function settleOfflineSelfMeals(
   }
   if (count > 0) {
     state.vitals.food = clamp100(rawFoodAfterDecay + MEAL_FOOD * count);
-    remember(state, `她不在的这段时间自己在当地吃了 ${count} 顿（共 ${paid} 元），没饿着。`, new Date(toMs));
+    remember(state, `离开的这段时间自己在当地吃了 ${count} 顿（共 ${paid} 元），没饿着。`, new Date(toMs));
   }
   return { count, paid };
 }
@@ -2042,7 +2042,7 @@ export const CARE_ITEMS: readonly CareItemDef[] = [
     foodGain: 4,
     cleanGain: 4,
     funGain: 12,
-    memoryText: '他买了退烧感冒药和温水送过来，药劲上来浑身松快了不少。',
+    memoryText: '对方买了退烧感冒药和温水送过来，药劲上来浑身松快了不少。',
     note: '缩短病程 18 小时 · 精力+12 · 心情+12',
   },
   {
@@ -2053,7 +2053,7 @@ export const CARE_ITEMS: readonly CareItemDef[] = [
     foodGain: 28,
     cleanGain: 2,
     funGain: 16,
-    memoryText: '他蹲在灶台旁慢慢熬了锅热乎乎的红糖姜枣粥端到床边。',
+    memoryText: '对方蹲在灶台旁慢慢熬了锅热乎乎的红糖姜枣粥端到床边。',
     note: '缩短病程 12 小时 · 饱腹+28 · 心情+16',
   },
   {
@@ -2064,7 +2064,7 @@ export const CARE_ITEMS: readonly CareItemDef[] = [
     foodGain: 2,
     cleanGain: 18,
     funGain: 14,
-    memoryText: '他拧了热毛巾敷额头又倒温水陪在床边照看，安心睡了一会儿。',
+    memoryText: '对方拧了热毛巾敷额头又倒温水陪在床边照看，安心睡了一会儿。',
     note: '缩短病程 10 小时 · 精力+18 · 清爽+18 · 心情+14',
   },
 ];
@@ -7906,9 +7906,9 @@ export function asleepRefusal(
   const base = `你在睡（约 ${wakeHm} 醒，还剩 ${left}）。${what}这件事得起来才能做 —— 起得来就用 \`life_act\` 的「起来」（wake）；`
     + '不过提前起，精力只按睡过的钟点算，没睡够的那部分不补。';
   if (opts?.sleepPrefix === false) {
-    return base + '他随口一句不算叫你起来，起不起你自己定；暂不起来回话时直接自然回复即可。';
+    return base + '对方随口一句不算叫你起来，起不起你自己定；暂不起来回话时直接自然回复即可。';
   }
-  return base + `他随口一句不算叫你起来，起不起你自己定；如果暂不起来直接回他消息，务必在回复最开头带上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀，避免对方以为你卡住或坏掉。`;
+  return base + `对方随口一句不算叫你起来，起不起你自己定；如果暂不起来直接回对方消息，务必在回复最开头带上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀，避免对方以为你卡住或坏掉。`;
 }
 
 /** 三期职业 DLC 受控成长写回：按 receiptId 幂等（200 条 FIFO），全部钳制在本体合法区间，反哺本体工坊品质概率。 */
@@ -8620,7 +8620,7 @@ export function applyAct(
     if (state.clinicLastDay === today) {
       return {
         ok: false,
-        reason: '今天已经去社区诊所看过一次病了，药效还在发挥，明天再看或等他在面板上照料。',
+        reason: '今天已经去社区诊所看过一次病了，药效还在发挥，明天再看或等对方在面板上照料。',
         vitals: state.vitals,
         mood: null,
         cost: 0,
@@ -9395,12 +9395,12 @@ export function applyUserCare(state: LifeState, kind: string, now: Date, opts?: 
     .filter((c) => SICK_REST_IDS.has(c.id) && Date.parse(c.until) > nowMs)
     .sort((a, b) => Date.parse(b.until) - Date.parse(a.until));
   if (!active.length) {
-    return { ok: false, reason: '她这会儿身体好好的，不需要特别用药照料。' };
+    return { ok: false, reason: '桌宠这会儿身体好好的，不需要特别用药照料。' };
   }
   const today = opts?.dateKey && /^\d{4}-\d{2}-\d{2}$/.test(opts.dateKey) ? opts.dateKey : localDateKey(now);
   state.sickCare = state.sickCare ?? { dayKey: '', count: 0, history: [] };
   if (state.sickCare.dayKey === today && state.sickCare.count >= 1) {
-    return { ok: false, reason: '今天已经照料过一次了，让她喝口温水好好歇着，明天再来看护吧。' };
+    return { ok: false, reason: '今天已经照料过一次了，让桌宠喝口温水好好歇着，明天再来看护吧。' };
   }
 
   const cutMs = item.hoursCut * 3_600_000;
@@ -12818,7 +12818,7 @@ export function applyGift(
   const gift: Gift = {
     id: `gift-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     what: text,
-    from: String(from || '他').trim() || '他',
+    from: String(from || '对方').trim() || '对方',
     at: now.toISOString(),
   };
   state.gifts.push(gift);
@@ -12827,7 +12827,7 @@ export function applyGift(
   state.moodlets.push({
     id: `m-g-${now.getTime().toString(36)}`,
     source: 'gift',
-    text: `收到他留下的「${text}」`,
+    text: `收到对方留下的「${text}」`,
     kind: 'good',
     expiresAt: new Date(now.getTime() + 6 * 3_600_000).toISOString(),
   });
@@ -12836,7 +12836,7 @@ export function applyGift(
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, gloomy ? { cozy: 6, gloom: -12 } : { cozy: 4, gloom: -6 });
     state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, atHome));
   }
-  remember(state, `他留下了一样东西：${text}。`, now);
+  remember(state, `对方留下了一样东西：${text}。`, now);
   state.updatedAt = now.toISOString();
   return { ok: true, gift };
 }

@@ -11,7 +11,8 @@ export const CURIOSITY_DEFAULT_DAILY_SPEND_CAP_YUAN = 60;
 export const CURIOSITY_SPEND_BUCKET_KEEP_DAYS = 14;
 export const CURIOSITY_SURVIVAL_RESERVE_YUAN = 50;
 export const CURIOSITY_OWN_CASH_RATIO_CAP = 0.15;
-export const GUARDRAIL_AUDIT_FILE = 'guardrail-audit.jsonl';
+export const GUARDRAIL_AUDIT_FILE = 'life-guardrail-audit.jsonl';
+const LEGACY_GUARDRAIL_AUDIT_FILE = 'guardrail-audit.jsonl';
 export const GUARDRAIL_AUDIT_MAX_BYTES = 128 * 1024;
 export const GUARDRAIL_AUDIT_GENERATIONS = 3;
 export const GUARDRAIL_AUDIT_MAX_ENTRY_BYTES = 1024;
@@ -506,6 +507,17 @@ export function appendGuardrailAudit(dataDir: string, entry: Record<string, unkn
       }
     }
     const base = join(dataDir, GUARDRAIL_AUDIT_FILE);
+    const legacyBase = join(dataDir, LEGACY_GUARDRAIL_AUDIT_FILE);
+    if (!existsSync(base) && existsSync(legacyBase)) {
+      try {
+        renameSync(legacyBase, base);
+        for (const suffix of ['.1', '.2']) {
+          if (!existsSync(`${base}${suffix}`) && existsSync(`${legacyBase}${suffix}`)) {
+            renameSync(`${legacyBase}${suffix}`, `${base}${suffix}`);
+          }
+        }
+      } catch { /* 旧审计日志迁移失败不阻断新路径写入 */ }
+    }
     let size = 0;
     try {
       if (existsSync(base)) size = statSync(base).size;

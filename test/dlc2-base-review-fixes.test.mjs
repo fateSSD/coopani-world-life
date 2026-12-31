@@ -534,13 +534,13 @@ test('返修⑥：artifacts 拒绝 junction/符号链接重解析点越界，正
   const root = mkdtempSync(join(tmpdir(), 'life-fix6-'));
   const dataDir = join(root, 'data');
   const extRoot = join(root, 'external');
-  const linkDir = join(dataDir, 'artifacts');
+  const linkDir = join(dataDir, 'life-artifacts');
   try {
     mkdirSync(dataDir, { recursive: true });
     assert.equal(writeArtifact(extRoot, {
       id: 'legal', title: '外部作品', dateKey: '2026-12-10', summary: 'junction 外', body: '外部正文',
     }).ok, true);
-    const extArtifacts = join(extRoot, 'artifacts');
+    const extArtifacts = join(extRoot, 'life-artifacts');
     try {
       symlinkSync(extArtifacts, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
     } catch (e) {
@@ -574,7 +574,7 @@ test('返修⑥：artifacts 拒绝 junction/符号链接重解析点越界，正
     assert.equal(listArtifacts(dataDir).articles.length, 1);
 
     // 条目本身为 junction 也拒绝（link.md -> 外部目录）
-    const entryLink = join(dataDir, 'artifacts', 'link.md');
+    const entryLink = join(dataDir, 'life-artifacts', 'link.md');
     symlinkSync(extRoot, entryLink, process.platform === 'win32' ? 'junction' : 'dir');
     const rdLink = readArtifact(dataDir, 'link');
     assert.equal(rdLink.ok, false);

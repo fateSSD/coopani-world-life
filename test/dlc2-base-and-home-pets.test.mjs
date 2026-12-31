@@ -945,8 +945,8 @@ test('判据4：artifacts 安全读写与面板 articles 阅读/失败重试恢�
     assert.equal(listed.articles.length, 1);
     assert.equal(listed.articles[0].id, 'art_diary');
     // 损坏文件不阻塞列表：损坏条目进 errors，完好条目仍可读
-    mkdirSync(join(dir, 'artifacts'), { recursive: true });
-    writeFileSync(join(dir, 'artifacts', 'broken.md'), 'not-a-frontmatter', 'utf8');
+    mkdirSync(join(dir, 'life-artifacts'), { recursive: true });
+    writeFileSync(join(dir, 'life-artifacts', 'broken.md'), 'not-a-frontmatter', 'utf8');
     const broken = readArtifact(dir, 'broken');
     assert.equal(broken.ok, false);
     assert.equal(broken.errorCode, 'ARTIFACT_CORRUPT');
@@ -954,7 +954,7 @@ test('判据4：artifacts 安全读写与面板 articles 阅读/失败重试恢�
     assert.equal(mixed.ok, true);
     assert.equal(mixed.articles.some((a) => a.id === 'art_diary'), true);
     assert.equal(mixed.errors.some((e) => e.id === 'broken'), true);
-    unlinkSync(join(dir, 'artifacts', 'broken.md'));
+    unlinkSync(join(dir, 'life-artifacts', 'broken.md'));
 
     const { world } = await startWorld(dir, now, { dlcCompanionEnabled: true });
     const artTool = world.tools().find((t) => t.name === 'life_artifact_read');
@@ -1012,7 +1012,7 @@ test('判据4：artifacts 安全读写与面板 articles 阅读/失败重试恢�
     writeArtifact(dir, { id: 'art_retry', title: '会恢复的作品', dateKey: '2026-12-11', summary: '重试测试', body: '旧正文。' });
     const snap2 = await world.panelInvoke('growth', 'snapshot', []);
     assert.equal(snap2.uiV2.artifactsGallery.articles.some((a) => a.id === 'art_retry'), true);
-    unlinkSync(join(dir, 'artifacts', 'art_retry.md'));
+    unlinkSync(join(dir, 'life-artifacts', 'art_retry.md'));
     const retryRoot = doc.createElement('div');
     await panels.growth.mount({
       root: retryRoot, language: 'zh',

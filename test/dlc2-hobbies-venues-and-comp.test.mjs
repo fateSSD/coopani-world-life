@@ -451,7 +451,7 @@ test('判据2：dailyArticleQuota=2 并发 3 次 write_artifact 第 3 次被拦�
     assert.equal(listed.ok, true);
     assert.equal(listed.articles.length, 2, '仅 2 篇落盘到 artifacts/*.md');
     for (const r of oks) {
-      assert.equal(existsSync(join(dir, 'artifacts', `${r.artifactId}.md`)), true);
+      assert.equal(existsSync(join(dir, 'life-artifacts', `${r.artifactId}.md`)), true);
       const readBack = readArtifact(dir, r.artifactId);
       assert.equal(readBack.ok, true);
     }
@@ -496,20 +496,20 @@ test('判据2：dailyArticleQuota=2 并发 3 次 write_artifact 第 3 次被拦�
     // 写盘失败：释放预占不白耗，移除障碍后重试成功
     const { world: wFail } = await startWorld(dirFail, now, { dlcCompanionEnabled: true });
     const toolFail = getTool(wFail, 'life_hobby_act');
-    writeFileSync(join(dirFail, 'artifacts'), 'blocker-file', 'utf8');
+    writeFileSync(join(dirFail, 'life-artifacts'), 'blocker-file', 'utf8');
     const failed = await toolFail.handler({ action: 'write_artifact', hobbyId: 'reading_journal', title: '失败篇', content: '这次写盘会失败。' });
     assert.equal(failed.ok, false);
     let qf = peekCreativeQuota(wFail.state, now.getTime());
     assert.equal(qf.articlesReserved, 0, '失败后必须在 finally 释放预占');
     assert.equal(qf.articlesUsed, 0, '失败不计入已用');
     assert.equal(wFail.state.dlcCompanion.creativeQuota.articlesReserved, 0);
-    unlinkSync(join(dirFail, 'artifacts'));
+    unlinkSync(join(dirFail, 'life-artifacts'));
     const retried = await toolFail.handler({ action: 'write_artifact', hobbyId: 'reading_journal', title: '重试篇', content: '释放后重试应成功落盘。' });
     assert.equal(retried.ok, true, retried.text);
     qf = peekCreativeQuota(wFail.state, now.getTime());
     assert.equal(qf.articlesUsed, 1);
     assert.equal(qf.articlesReserved, 0);
-    assert.equal(existsSync(join(dirFail, 'artifacts', `${retried.artifactId}.md`)), true);
+    assert.equal(existsSync(join(dirFail, 'life-artifacts', `${retried.artifactId}.md`)), true);
     await wFail.stop();
   } finally {
     cleanupDir(dir);

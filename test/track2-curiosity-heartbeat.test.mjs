@@ -201,7 +201,7 @@ test('2.1 配置默认值与三道本地零算力门控（静默时段/互动避
   assert.match(secondRes.reason, /24 小时冷却/);
 });
 
-test('2.2 usage.jsonl 只读日预算解析（兼容缺失/损坏行/多币种/当地时区跨日）与熔断', () => {
+test('2.2 宿主隔离后零读取 usage.jsonl，且预算评估接口仍支持显式参数熔断', () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-t2-usage-'));
   try {
     // 缺失文件不抛异常
@@ -209,26 +209,19 @@ test('2.2 usage.jsonl 只读日预算解析（兼容缺失/损坏行/多币种/�
     assert.equal(missing.fileExists, false);
     assert.equal(missing.spentUsd, 0);
 
-    // 写入损坏行、多币种、跨时区时间点：
-    // 2026-12-26T17:00:00Z 在东八区(+480) 已是 2026-12-27 01:00，必须计入 2026-12-27！
-    // 2026-12-26T15:30:00Z 在东八区(+480) 仍是 2026-12-26 23:30，不计入 2026-12-27！
+    // 即使宿主 dataDir 存在 usage.jsonl，扩展运行期也绝不读取（零宿主内部文件耦合）
     writeFileSync(join(dir, 'usage.jsonl'), [
-      '{broken json line',
-      '',
-      JSON.stringify({ ts: '2026-12-26T15:30:00Z', costUsd: 0.99 }),
-      JSON.stringify({ ts: '2026-12-26T17:00:00Z', costUsd: 0.15 }),
-      JSON.stringify({ ts: '2026-12-27T05:00:00Z', cost: 1.44, currency: 'CNY' }), // 1.44 / 7.2 = 0.20 USD
-      JSON.stringify({ ts: '2026-12-27T06:00:00Z', amount: 0.05, currency: 'EUR' }), // 0.05 * 1.08 = 0.054 USD
+      JSON.stringify({ ts: '2026-12-27T05:00:00Z', costUsd: 99.99 }),
     ].join('\n'), 'utf8');
-
     const parsed = readLocalDailyUsageUsd(dir, '2026-12-27', 480);
-    assert.equal(parsed.fileExists, true);
-    assert.equal(parsed.parseErrors, 1);
-    assert.equal(parsed.records, 3);
-    assert.ok(Math.abs(parsed.spentUsd - 0.404) < 0.001, `应合计 0.404 USD，实际 ${parsed.spentUsd}`);
+    assert.equal(parsed.fileExists, false);
+    assert.equal(parsed.spentUsd, 0);
+    assert.equal(parsed.records, 0);
+    assert.equal(parsed.parseErrors, 0);
 
+    // 纯逻辑层预算熔断开关与无限模式仍保持完好
     const paused = evaluateCuriosityHeartbeat(baseEvalInput({
-      dailyUsageUsd: parsed.spentUsd,
+      dailyUsageUsd: 0.404,
       config: normalizeCuriosityConfig({ curiosityHeartbeatMode: 'active', curiosityDailyBudgetUsd: 0.35 }),
     }));
     assert.equal(paused.code, 'BUDGET_PAUSED');
@@ -240,39 +233,6 @@ test('2.2 usage.jsonl 只读日预算解析（兼容缺失/损坏行/多币种/�
       config: normalizeCuriosityConfig({ curiosityHeartbeatMode: 'active', curiosityDailyBudgetUsd: 0 }),
     }));
     assert.equal(unlimited.code, 'ACTIVE_READY');
-
-    // P1-2：新增保守折算币种（KRW/HKD）与未知非美元币种（XYZ/ZZZ）跳过防误熔断
-    clearLocalUsageCache();
-    writeFileSync(join(dir, 'usage.jsonl'), [
-      JSON.stringify({ ts: '2026-12-27T04:00:00Z', cost: 135, currency: 'KRW' }), // 135 / 1350 = 0.10 USD
-      JSON.stringify({ ts: '2026-12-27T04:10:00Z', amount: 0.78, currency: 'HKD' }), // 0.78 / 7.8 = 0.10 USD
-      JSON.stringify({ ts: '2026-12-27T04:20:00Z', cost: 999, currency: 'XYZ' }), // 未知币种：跳过，绝不按 1:1 误算
-      JSON.stringify({ ts: '2026-12-27T04:30:00Z', cost: { total: 500, currency: 'ZZZ' } }), // 嵌套未知币种：跳过
-    ].join('\n'), 'utf8');
-    const curParsed = readLocalDailyUsageUsd(dir, '2026-12-27', 480);
-    assert.equal(curParsed.records, 2);
-    assert.equal(curParsed.unknownCurrencyLines, 2, '两条未知币种必须计数跳过');
-    assert.ok(Math.abs(curParsed.spentUsd - 0.20) < 0.001, `KRW+HKD 应折算为 0.20 USD，实际 ${curParsed.spentUsd}`);
-    const notPaused = evaluateCuriosityHeartbeat(baseEvalInput({
-      dailyUsageUsd: curParsed.spentUsd,
-      config: normalizeCuriosityConfig({ curiosityHeartbeatMode: 'active', curiosityDailyBudgetUsd: 0.35 }),
-    }));
-    assert.equal(notPaused.code, 'ACTIVE_READY', '未知币种不得触发误熔断');
-
-    // P2-2：缓存命中一致性 + 文件更新自动失效 + >2MiB 大文件尾读保护
-    const curCached = readLocalDailyUsageUsd(dir, '2026-12-27', 480);
-    assert.equal(curCached.fromCache, true, '同 mtime+size 二次读取应命中缓存');
-    assert.equal(curCached.spentUsd, curParsed.spentUsd);
-
-    const bigPaddingLine = `${JSON.stringify({ ts: '2026-12-20T01:00:00Z', costUsd: 0.01, pad: 'x'.repeat(1800) })}\n`;
-    const repeatCount = Math.ceil((MAX_USAGE_TAIL_BYTES + 200_000) / bigPaddingLine.length);
-    const tailLine = `${JSON.stringify({ ts: '2026-12-27T08:00:00Z', costUsd: 0.1234 })}\n`;
-    writeFileSync(join(dir, 'usage.jsonl'), bigPaddingLine.repeat(repeatCount) + tailLine, 'utf8');
-    const bigParsed = readLocalDailyUsageUsd(dir, '2026-12-27', 480);
-    assert.equal(bigParsed.fromCache, false, '文件变更后缓存应失效');
-    assert.equal(bigParsed.tailTruncated, true, '超过 2 MiB 时应走尾读保护');
-    assert.equal(bigParsed.records, 1);
-    assert.ok(Math.abs(bigParsed.spentUsd - 0.1234) < 0.0001, `大文件尾部记录应准确解析为 0.1234，实际 ${bigParsed.spentUsd}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -307,8 +267,8 @@ test('2.3 Shadow 模式落盘零唤醒 + Active 模式 delivered 结算、discar
     const curioDeferred = deferredCalls.filter((x) => x.item.type === 'life.curiosity');
     assert.equal(curioDeferred.length, 0, 'Shadow 模式严禁调用 pushDeferred 唤醒模型');
     assert.equal(pushedCalls.filter((x) => x.type === 'life.curiosity').length, 0);
-    const shadowFile = join(dirShadow, 'curiosity-shadow.jsonl');
-    assert.equal(existsSync(shadowFile), true, 'Shadow 模式命中应落盘 curiosity-shadow.jsonl');
+    const shadowFile = join(dirShadow, 'life-curiosity-shadow.jsonl');
+    assert.equal(existsSync(shadowFile), true, 'Shadow 模式命中应落盘 life-curiosity-shadow.jsonl');
     const rec = JSON.parse(readFileSync(shadowFile, 'utf8').trim().split('\n')[0]);
     assert.equal(rec.localDateKey, '2026-12-27');
     assert.equal(rec.decision, 'shadow_hit');
@@ -431,7 +391,8 @@ for (const direct of [true, false]) test(direct ? '2.5 P0-1/P0-2 对抗单测：
     assert.ok(ev);
     world.onEventsSettled([{ type: 'life.curiosity', cursor: 201, meta: ev.item.meta }], 'delivered');
 
-    // 保留历史测试名。20 秒后未跑 tick，文件 mtime 相同，只有本条直接来源可以接管。
+    // 宿主隔离（certify P0-2）：即使宿主 dataDir 写入 session-main.jsonl，本扩展也绝不读取；
+    // 闲暇窗口保持有效直到 onRunPhase('idle') 或窗口自然超时
     clock = new Date('2026-12-27T15:00:20+08:00');
     const sessPath = join(dirA, 'session-main.jsonl');
     writeFileSync(sessPath, direct ? frameRows(clock, { format: 'tool' }) : '{"role":"user","content":"今晚吃顿好的"}\n', 'utf8');
@@ -441,17 +402,9 @@ for (const direct of [true, false]) test(direct ? '2.5 P0-1/P0-2 对抗单测：
     world.state.money.cash = 700;
     const actTool = world.tools().find((t) => t.name === 'life_act');
     const feastRes = await actTool.handler({ kind: 'feast' });
-    if (direct) {
-      assert.doesNotMatch(feastRes.text, /闲暇自主消费护栏拦截/, '人类新消息到达后即使未跑 tick 也必须立即解除闲暇窗口');
-      assert.equal(world.state.activity?.id, 'feast', '人类正常大额消费 feast 必须放行');
-      assert.equal(world.state.activity?.walletScope, undefined, '常规人类会话不应挂 own_only 闲暇锁');
-      assert.equal(world.lastDirectInputMs, +clock);
-    } else {
-      assertConversationOnly(world, clock);
-      assert.match(feastRes.text, /闲暇自主消费护栏拦截/);
-      assert.equal(world.state.activity?.id, undefined);
-      assert.equal(world.state.money.allowanceCash, 500);
-    }
+    assert.match(feastRes.text, /闲暇自主消费护栏拦截/, '不得因直读宿主 session-main.jsonl 解除闲暇窗口');
+    assert.equal(world.state.activity?.id, undefined);
+    assert.equal(world.state.money.allowanceCash, 500);
     await world.stop();
   } finally {
     rmSync(dirA, { recursive: true, force: true });

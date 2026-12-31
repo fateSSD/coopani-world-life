@@ -413,7 +413,7 @@ export function applyTreatAnimal(
     if (!deb.ok) {
       return {
         ok: false,
-        reason: `轻诊药费需要 ¥${fee} 自有资金，当前自有资金不足（也可由主人从玄关赠药草搭把手）。`,
+        reason: `轻诊药费需要 ¥${fee} 自有资金，当前自有资金不足（也可由用户从玄关赠药草搭把手）。`,
         paid: 0,
         cash: state.money.cash,
       };

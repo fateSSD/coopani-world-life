@@ -2358,6 +2358,110 @@
       "tags": [
         "snapshot"
       ]
+    },
+    {
+      "type": "life.market",
+      "description": {
+        "zh": "小店成交、驻唱应征与门票分成通知",
+        "en": "Shop orders, gig bookings, and royalty notifications"
+      },
+      "trigger": "debounce",
+      "tags": [
+        "snapshot"
+      ]
+    },
+    {
+      "type": "life.party",
+      "description": {
+        "zh": "邻里异步聚会来宾入席与收席纪要",
+        "en": "Neighborhood party guest arrival and settlement summary"
+      },
+      "trigger": "debounce",
+      "tags": [
+        "snapshot"
+      ]
+    },
+    {
+      "type": "life.curiosity",
+      "description": {
+        "zh": "闲暇好奇心心跳主动唤醒（默认关闭为本地影子观察）",
+        "en": "Optional idle curiosity wake-up (shadow-only by default)"
+      },
+      "trigger": "debounce",
+      "tags": [
+        "snapshot"
+      ]
+    },
+    {
+      "type": "life.ad_board",
+      "description": {
+        "zh": "鱼市街口在投招贴搭车提示",
+        "en": "Active fish-market street ad board notice"
+      },
+      "trigger": "piggyback"
+    },
+    {
+      "type": "life.coupon_expiring",
+      "description": {
+        "zh": "熟客优惠券临期搭车提醒",
+        "en": "Expiring shop coupon reminder"
+      },
+      "trigger": "piggyback"
+    },
+    {
+      "type": "life.festival",
+      "description": {
+        "zh": "岁时节庆每日氛围搭车提示",
+        "en": "Seasonal festival ambient notice"
+      },
+      "trigger": "piggyback",
+      "tags": [
+        "snapshot"
+      ]
+    },
+    {
+      "type": "life.city_weather",
+      "description": {
+        "zh": "本地城市体感天气搭车提示",
+        "en": "Local city weather ambiance notice"
+      },
+      "trigger": "piggyback",
+      "tags": [
+        "snapshot"
+      ]
+    },
+    {
+      "type": "life.sleep_slice",
+      "description": {
+        "zh": "睡眠仲裁状态切换切片",
+        "en": "Sleep arbitration state transition slice"
+      },
+      "trigger": "piggyback",
+      "tags": [
+        "snapshot"
+      ]
+    },
+    {
+      "type": "life.feature_guide",
+      "description": {
+        "zh": "版本上新一次性轻备忘",
+        "en": "One-time version feature guide memo"
+      },
+      "trigger": "piggyback",
+      "tags": [
+        "snapshot"
+      ]
+    },
+    {
+      "type": "life.companion_rules",
+      "description": {
+        "zh": "二期伴居扩展开启态规则补充",
+        "en": "Dynamic rules notice when phase-2 companion DLC is enabled"
+      },
+      "trigger": "piggyback",
+      "tags": [
+        "snapshot"
+      ]
     }
   ],
   "prompts": [

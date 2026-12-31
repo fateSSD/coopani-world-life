@@ -338,7 +338,7 @@ test('4. 原子安装、本地自制包保护与在线工坊 SHA-256 校验', as
   const tmp = mkdtempSync(join(tmpdir(), 'ws-install-'));
   try {
     // (a) 本地手工编写的同名包（不含 .workshop-meta.json）禁止自动覆盖
-    const localPackDir = join(tmp, 'mods', 'sample_chengdu_pack');
+    const localPackDir = join(tmp, 'life-mods', 'sample_chengdu_pack');
     cpSync(sampleDir, localPackDir, { recursive: true });
     const blocked = installWorkshopZip({
       dataDir: tmp,
@@ -361,7 +361,7 @@ test('4. 原子安装、本地自制包保护与在线工坊 SHA-256 校验', as
     assert.equal(installed.ok, true);
     assert.equal(installed.modId, 'sample_chengdu_pack');
     assert.equal(existsSync(join(localPackDir, '.workshop-meta.json')), true);
-    assert.equal(existsSync(join(tmp, 'mods', 'enabled.json')), true);
+    assert.equal(existsSync(join(tmp, 'life-mods', 'enabled.json')), true);
 
     // (c) 在线拉取缓存与断网降级 + SHA-256 校验
     const catalogObj = {

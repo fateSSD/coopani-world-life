@@ -115,7 +115,7 @@ test('需求5：世界层节庆正日（除夕）影子评估确实产生节庆�
   try {
     const world = await startWorld(dir, clockRef, { curiosityHeartbeatMode: 'shadow', homeCity: '兰州' }, hostWithDeferred().host);
     await world.tick();
-    const shadowPath = join(dir, 'curiosity-shadow.jsonl');
+    const shadowPath = join(dir, 'life-curiosity-shadow.jsonl');
     assert.equal(existsSync(shadowPath), true);
     const lines = readFileSync(shadowPath, 'utf8').trim().split('\n').filter(Boolean);
     const last = JSON.parse(lines[lines.length - 1]);
@@ -283,7 +283,7 @@ test('需求5：统一消费护栏 30/15%/留50/日限60 + 14 天日桶 + 未结
       });
       assert.equal(r.ok, true);
     }
-    const files = ['guardrail-audit.jsonl', 'guardrail-audit.jsonl.1', 'guardrail-audit.jsonl.2'];
+    const files = ['life-guardrail-audit.jsonl', 'life-guardrail-audit.jsonl.1', 'life-guardrail-audit.jsonl.2'];
     for (const f of files) {
       const fp = join(auditDir, f);
       assert.equal(existsSync(fp), true, `${f} 应存在`);

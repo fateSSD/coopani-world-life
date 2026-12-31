@@ -786,7 +786,7 @@ export function applyUserCashGift(
 
   addTellable(
     state,
-    `他发来一笔 ${amt} 元零花钱${note ? `，留了句话：「${note}」` : ''}。`,
+    `对方发来一笔 ${amt} 元零花钱${note ? `，留了句话：「${note}」` : ''}。`,
     now,
   );
 

@@ -433,7 +433,7 @@ export const GUIDE_CHAPTERS: readonly GuideChapter[] = Object.freeze([
     ]),
     fishActions: Object.freeze([
       '搬家/买摆家居用 life_move(...)；作品展柜撤换用 life_item_use(mode="list"|"cabinet"|"uncabinet", ...)；居家宠物与宠托用 life_pet_manage(...)；在家拍照用 life_photo(...)（旅途拍照归旅行家扩展）；爱好与雅集用 life_hobby_act(...)。',
-      '拆箱挂归途照用 life_journey_unpack(action="pin_photo", bundleItemId="...")，若返回提示已顶替旧照请如实转告主人。',
+      '拆箱挂归途照用 life_journey_unpack(action="pin_photo", bundleItemId="...")，若返回提示已顶替旧照请如实转告用户。',
     ]),
   }),
 
@@ -522,7 +522,7 @@ export const GUIDE_CHAPTERS: readonly GuideChapter[] = Object.freeze([
     ]),
     fishActions: Object.freeze([
       '归途拆箱用 life_journey_unpack(action="inspect"|"display_cabinet"|"pin_photo"|"archive_note"|"unpack_specialty", bundleItemId="...")；出门/在途拍照用旅行家工具，居家拍照用 life_photo(...)。',
-      '遇到任何规则拿不准或主人问怎么玩，直接调 life_status(guide="关键词") 或 life_status(guide="章号") 核实，切勿凭印象编造数字。',
+      '遇到任何规则拿不准或用户问怎么玩，直接调 life_status(guide="关键词") 或 life_status(guide="章号") 核实，切勿凭印象编造数字。',
     ]),
   }),
 ]);

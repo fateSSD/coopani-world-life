@@ -2,7 +2,7 @@
  * 轨道二：零算力「闲暇好奇心心跳」引擎（纯本地计算，零 LLM 调用）。
  *
  * 设计红线：
- * 1. 默认 `'shadow'` 影子观察模式：只评估并记录到 `<dataDir>/curiosity-shadow.jsonl`，绝不唤醒模型、不扣费；
+ * 1. 默认 `'shadow'` 影子观察模式：只评估并记录到 `<dataDir>/life-curiosity-shadow.jsonl`，绝不唤醒模型、不扣费；
  * 2. 三道本地门控：
  *    - 闸门 1：严格使用 `herLocalMoment` 当地钟（禁止纯 UTC 截断），当地 23:00–08:00、睡眠、生病、忙碌、在途、
  *              或距上次用户/工具互动 < 10 分钟一律返回 `HEARTBEAT_SILENT`；
@@ -10,13 +10,13 @@
  *              达标后经平滑 Logistic 函数计算 G_comfort ∈ [0, 1]，仅 >= 0.60 放行；
  *    - 闸门 3：聚合四类内部真实线索（悬置 >= 6h 的 want/watch/ask、娱乐/社交温和余量、即将到来的节庆/本城风物与鱼市、未试手艺），
  *              按主题键实施 24 小时防重冷却，综合得分 C_score >= 0.58 方可进入投递决策；
- * 3. 只读 `<dataDir>/usage.jsonl` 按本地自然日汇总开销，达日预算上限自动暂停主动唤醒（绝不抛异常阻断 tick）；
+ * 3. 严守宿主隔离边界，不读取宿主计费日志；主动唤醒频次统一由 `curiosityDailyCap`（每日唤醒上限）与主题 24 小时冷却控制；
  * 4. 严格遵循 Cortico 哲学：事件正文只陈述客观生活事实，零命令式操控语、零打分模板、零禁词；
  * 5. 日配额与主题冷却仅在宿主 `onEventsSettled(..., 'delivered')` 后提交，并绑定实例 UUID 防重载串号。
  */
 
 import { createHash } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SKILL_DOMAIN_LABEL, type SkillDomain } from './town-life.ts';
 
@@ -37,7 +37,8 @@ export const CURIOSITY_IDLE_SPEND_WINDOW_MS = 15 * 60_000;
 export const CURIOSITY_SURVIVAL_RESERVE_YUAN = 50;
 export const CURIOSITY_OWN_CASH_RATIO_CAP = 0.15;
 
-const SHADOW_LOG_FILE = 'curiosity-shadow.jsonl';
+export const SHADOW_LOG_FILE = 'life-curiosity-shadow.jsonl';
+const LEGACY_SHADOW_LOG_FILE = 'curiosity-shadow.jsonl';
 const SHADOW_LOG_MAX_LINES = 300;
 const SHADOW_LOG_KEEP_LINES = 200;
 
@@ -560,260 +561,23 @@ export function computeComfortScore(vitals: { food: number; energy: number; clea
   return Math.round(g * 1000) / 1000;
 }
 
-const CURRENCY_TO_USD: Readonly<Record<string, number>> = {
-  USD: 1,
-  $: 1,
-  CNY: 1 / 7.2,
-  RMB: 1 / 7.2,
-  '¥': 1 / 7.2,
-  EUR: 1.08,
-  GBP: 1.27,
-  JPY: 1 / 150,
-  HKD: 1 / 7.8,
-  TWD: 1 / 32,
-  KRW: 1 / 1350,
-  SGD: 0.74,
-  AUD: 0.65,
-  CAD: 0.72,
-};
-
-function lookupCurrencyRate(curRaw: string): number | undefined {
-  const s = curRaw.trim();
-  if (!s) return 1;
-  return CURRENCY_TO_USD[s] ?? CURRENCY_TO_USD[s.toUpperCase()];
-}
-
-function extractLineUsd(rec: Record<string, unknown>): { usd: number | null; unknownCurrency?: boolean } {
-  for (const key of ['costUsd', 'cost_usd', 'totalCostUsd', 'total_cost_usd', 'usd', 'usdCost']) {
-    const v = Number(rec[key]);
-    if (Number.isFinite(v) && v >= 0) return { usd: v };
-  }
-  const nested = rec.cost && typeof rec.cost === 'object' ? (rec.cost as Record<string, unknown>) : null;
-  if (nested) {
-    const nUsd = Number(nested.usd ?? nested.totalUsd ?? nested.total);
-    if (Number.isFinite(nUsd) && nUsd >= 0) {
-      const curStr = nested.currency !== undefined && nested.currency !== null ? String(nested.currency).trim() : '';
-      const rate = lookupCurrencyRate(curStr);
-      if (rate === undefined) return { usd: null, unknownCurrency: true };
-      return { usd: nUsd * rate };
-    }
-  }
-  const amt = Number(rec.cost ?? rec.amount ?? rec.price);
-  if (Number.isFinite(amt) && amt >= 0) {
-    const curRaw = rec.currency !== undefined && rec.currency !== null
-      ? String(rec.currency)
-      : (rec.unit !== undefined && rec.unit !== null ? String(rec.unit) : '');
-    const rate = lookupCurrencyRate(curRaw);
-    if (rate === undefined) return { usd: null, unknownCurrency: true };
-    return { usd: amt * rate };
-  }
-  return { usd: null };
-}
-
-/**
- * 当前宿主 usage.jsonl 的计费结构：`recordCharges = attempt.charges ?? charges`，
- * 每笔 charge 用 knownAmount（含部分报价），按币种折算美元。attempt 优先避免重复计费。
- */
-function extractHostChargesUsd(
-  rec: Record<string, unknown>,
-): { usd: number; priced: number; unknownCurrencyLines: number } | null {
-  const attempt = rec.attempt && typeof rec.attempt === 'object' && !Array.isArray(rec.attempt)
-    ? rec.attempt as Record<string, unknown>
-    : null;
-  let raw: unknown;
-  if (attempt && Array.isArray(attempt.charges)) raw = attempt.charges;
-  else if (Array.isArray(rec.charges)) raw = rec.charges;
-  else return null;
-  let usd = 0;
-  let priced = 0;
-  let unknownCurrencyLines = 0;
-  for (const entry of raw as unknown[]) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const charge = entry as Record<string, unknown>;
-    const quote = charge.quote && typeof charge.quote === 'object' && !Array.isArray(charge.quote)
-      ? charge.quote as Record<string, unknown>
-      : null;
-    const curRaw = quote && quote.currency !== undefined && quote.currency !== null
-      ? String(quote.currency)
-      : 'USD';
-    const rate = lookupCurrencyRate(curRaw);
-    if (rate === undefined) {
-      unknownCurrencyLines += 1;
-      continue;
-    }
-    const known = Number(charge.knownAmount);
-    if (!Number.isFinite(known) || known < 0) continue;
-    usd += known * rate;
-    priced += 1;
-  }
-  return { usd, priced, unknownCurrencyLines };
-}
-
-function extractLineTimestampMs(rec: Record<string, unknown>): number | null {
-  for (const key of ['ts', 'timestamp', 'at', 'time', 'createdAt', 'created_at', 'date']) {
-    const raw = rec[key];
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-      return raw > 1e12 ? raw : raw * 1000;
-    }
-    if (typeof raw === 'string' && raw.trim()) {
-      const parsed = Date.parse(raw.trim());
-      if (Number.isFinite(parsed)) return parsed;
-    }
-  }
-  return null;
-}
-
-function dateKeyAtUtcOffset(tsMs: number, utcOffsetMin: number): string {
-  const shifted = new Date(tsMs + (Number(utcOffsetMin) || 0) * 60_000);
-  const y = String(shifted.getUTCFullYear()).padStart(4, '0');
-  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(shifted.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-/** 有 IANA 时区时按该时区逐条归日，夏令时切换日不会套用当前固定偏移算错跨日。 */
-function makeZonedDateKey(timeZone?: string): ((tsMs: number) => string) | null {
-  const tz = String(timeZone || '').trim();
-  if (!tz) return null;
-  try {
-    const dtf = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
-    });
-    return (tsMs: number): string => {
-      const parts = dtf.formatToParts(new Date(tsMs));
-      const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-      return `${pick('year').padStart(4, '0')}-${pick('month').padStart(2, '0')}-${pick('day').padStart(2, '0')}`;
-    };
-  } catch {
-    return null;
-  }
-}
-
 export const MAX_USAGE_TAIL_BYTES = 2 * 1024 * 1024;
-const USAGE_CACHE_MAX_ENTRIES = 32;
-const usageReadCache = new Map<string, { mtimeMs: number; size: number; summary: LocalUsageSummary }>();
 
 export function clearLocalUsageCache(): void {
-  usageReadCache.clear();
+  // 严守宿主隔离边界，不再读取或缓存宿主计费日志。
 }
 
 /**
- * 只读 `<dataDir>/usage.jsonl` 并按本地自然日（IANA 时区优先，旧调用传绝对 UTC 偏移分钟数）汇总当日美元开销。
- * - 带 `(filePath, mtimeMs, size, localDateKey, utcOffsetMin, timeZone)` 缓存，避免高频 tick/轮询重复整读；
- * - 文件超过 2 MiB 仍标记 `tailTruncated`，但改为分块全量流式扫描，避免截断漏计当日已超预算开销；
- * - 兼容缺失、空行、损坏 JSON 行与多币种；未知非美元币种跳过并记 `unknownCurrencyLines`，绝不按 1:1 误算；绝不抛异常阻断主循环。
+ * 严守宿主边界：本扩展不直接读取宿主内部计费日志，恒返回零开销只读摘要；
+ * 闲暇主动唤醒频次统一由 `curiosityDailyCap` 每日唤醒上限控制。
  */
 export function readLocalDailyUsageUsd(
-  dataDir: string,
-  localDateKey: string,
-  utcOffsetMin = 480,
-  timeZone?: string,
+  _dataDir: string,
+  _localDateKey: string,
+  _utcOffsetMin = 480,
+  _timeZone?: string,
 ): LocalUsageSummary {
-  const filePath = join(dataDir, 'usage.jsonl');
-  if (!existsSync(filePath)) {
-    return { spentUsd: 0, records: 0, parseErrors: 0, unknownCurrencyLines: 0, fileExists: false };
-  }
-  let stat: ReturnType<typeof statSync>;
-  try {
-    stat = statSync(filePath);
-  } catch {
-    return { spentUsd: 0, records: 0, parseErrors: 1, unknownCurrencyLines: 0, fileExists: true };
-  }
-  const zonedDateKey = makeZonedDateKey(timeZone);
-  const zoneKey = zonedDateKey ? String(timeZone || '').trim() : '';
-  const cacheKey = `${filePath}|${localDateKey}|${utcOffsetMin}|${zoneKey}`;
-  const cached = usageReadCache.get(cacheKey);
-  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-    return { ...cached.summary, fromCache: true };
-  }
-
-  let total = 0;
-  let records = 0;
-  let parseErrors = 0;
-  let unknownCurrencyLines = 0;
-  const handleLine = (line: string): void => {
-    const t = line.trim();
-    if (!t) return;
-    let obj: unknown;
-    try {
-      obj = JSON.parse(t);
-    } catch {
-      parseErrors += 1;
-      return;
-    }
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-      parseErrors += 1;
-      return;
-    }
-    const rec = obj as Record<string, unknown>;
-    const tsMs = extractLineTimestampMs(rec);
-    const dayStr = typeof rec.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.dateKey)
-      ? rec.dateKey
-      : (tsMs !== null
-        ? (zonedDateKey ? zonedDateKey(tsMs) : dateKeyAtUtcOffset(tsMs, utcOffsetMin))
-        : '');
-    if (dayStr !== localDateKey) return;
-    const hostCharges = extractHostChargesUsd(rec);
-    if (hostCharges) {
-      unknownCurrencyLines += hostCharges.unknownCurrencyLines;
-      if (hostCharges.priced > 0) {
-        total += hostCharges.usd;
-        records += 1;
-      }
-      return;
-    }
-    const parsedUsd = extractLineUsd(rec);
-    if (parsedUsd.unknownCurrency) {
-      unknownCurrencyLines += 1;
-      return;
-    }
-    if (parsedUsd.usd === null) return;
-    total += parsedUsd.usd;
-    records += 1;
-  };
-
-  let tailTruncated = false;
-  try {
-    if (stat.size > MAX_USAGE_TAIL_BYTES) {
-      tailTruncated = true;
-      const fd = openSync(filePath, 'r');
-      try {
-        const chunk = Buffer.alloc(1024 * 1024);
-        let carry = Buffer.alloc(0);
-        for (let n = readSync(fd, chunk); n > 0; n = readSync(fd, chunk)) {
-          const data = carry.length ? Buffer.concat([carry, chunk.subarray(0, n)]) : chunk.subarray(0, n);
-          let start = 0;
-          for (let end = data.indexOf(10, start); end !== -1; end = data.indexOf(10, start)) {
-            handleLine(data.toString('utf8', start, end));
-            start = end + 1;
-          }
-          carry = Buffer.from(data.subarray(start));
-        }
-        if (carry.length > 0) handleLine(carry.toString('utf8'));
-      } finally {
-        closeSync(fd);
-      }
-    } else {
-      const raw = readFileSync(filePath, 'utf8');
-      for (const line of raw.split(/\r?\n/)) handleLine(line);
-    }
-  } catch {
-    return { spentUsd: 0, records: 0, parseErrors: 1, unknownCurrencyLines: 0, fileExists: true };
-  }
-  const summary: LocalUsageSummary = {
-    spentUsd: Math.round(total * 10000) / 10000,
-    records,
-    parseErrors,
-    unknownCurrencyLines,
-    fileExists: true,
-    ...(tailTruncated ? { tailTruncated: true } : {}),
-  };
-  if (usageReadCache.size >= USAGE_CACHE_MAX_ENTRIES) {
-    const oldest = usageReadCache.keys().next().value;
-    if (oldest !== undefined) usageReadCache.delete(oldest);
-  }
-  usageReadCache.set(cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, summary });
-  return { ...summary, fromCache: false };
+  return { spentUsd: 0, records: 0, parseErrors: 0, unknownCurrencyLines: 0, fileExists: false };
 }
 
 function topicSlug(s: string): string {
@@ -1209,6 +973,10 @@ export function appendCuriosityShadowLog(
   try {
     mkdirSync(dataDir, { recursive: true });
     const filePath = join(dataDir, SHADOW_LOG_FILE);
+    const legacyPath = join(dataDir, LEGACY_SHADOW_LOG_FILE);
+    if (!existsSync(filePath) && existsSync(legacyPath)) {
+      try { renameSync(legacyPath, filePath); } catch { /* 迁移失败不影响新路径写入 */ }
+    }
     appendFileSync(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
     const content = readFileSync(filePath, 'utf8');
     const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);

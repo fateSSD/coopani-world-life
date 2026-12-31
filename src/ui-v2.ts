@@ -28,6 +28,7 @@ import { MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS, type ActiveItemBuff } from '
 import { normalizeCityName } from './jobs.ts';
 import type { LifePhotoRecord } from './photo-book.ts';
 import type { CabinetCandidate } from './state.ts';
+import { modsRootDir } from './workshop.ts';
 
 /** 单格收益的中文摘要（面板直接展示，零英文枚举）。 */
 export function cabinetGainText(gain: CabinetSlotGain): string {
@@ -643,7 +644,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       limit: 150,
       remaining: souvenirRem,
     },
-    workshopDir: join(input.dataDir, 'mods'),
+    workshopDir: modsRootDir(input.dataDir),
     homeRooms: {
       // 既有字段保持「当前生效值」语义（离家为 0，兼容既有快照断言）；居家值见 homeComfort*/effectiveComfort*。
       comfortScore: effectiveHomePassives.comfortScore,

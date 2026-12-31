@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
+import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -318,6 +318,7 @@ import {
   installWorkshopZip,
   loadWorkshopCatalog,
   modCityToTownView,
+  modsRootDir,
   PERSONAL_NOTEBOOK_MOD_ID,
   readWorkshopPhotoDataUrl,
   reconcileWorkshopCityFallback,
@@ -466,6 +467,19 @@ export function sanitizeExternalText(raw: unknown): string {
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
     .replace(/<<</g, '＜＜＜')
     .replace(/>>>/g, '＞＞＞');
+}
+
+/** 面向系统提示词占位符（城名/街名等）的严格清洗：单行、去控制字符与注入/格式标记、长度截断。 */
+function sanitizePromptToken(raw: unknown, maxLen = 32): string {
+  return String(raw ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/<<</g, '＜＜＜')
+    .replace(/>>>/g, '＞＞＞')
+    .replace(/[`#{}<>[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
 }
 
 /** 用不可信数据边界包裹外部私信正文/摘要，防止间接提示词注入与情绪共振。 */
@@ -1045,207 +1059,8 @@ function validateExistingReceiptTerminal(
   return { ok: false, reason: `来票事件类型不明（${req.kind || '缺失'}）` };
 }
 
-/** 宿主外部事件帧里代表真人主动输入的事件类型（桌宠聊天、打字框、语音、应答、触摸、控制台消息/开始对话）。 */
-const HUMAN_FRAME_EVENT_TYPES = new Set([
-  'desktop-pet.message',
-  'desktop-pet.speech',
-  'desktop-pet.answer',
-  'desktop-pet.touch',
-  'console.message',
-  'console.invite',
-]);
-
-function isDirectFrameEvent(raw: unknown): boolean {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const ev = raw as Record<string, unknown>;
-  const type = ev.type;
-  if (typeof type !== 'string' || !HUMAN_FRAME_EVENT_TYPES.has(type)) return false;
-  const expectedSource = type.startsWith('console.') ? 'console' : 'desktop-pet';
-  // 旧版/未知来源不得凭事件类型单独认作真人；必须带匹配的来源字段。
-  return ev.source === expectedSource;
-}
-
-function isDuoSpeech(raw: unknown): boolean {
-  const ev = raw as { source?: unknown; type?: unknown } | null;
-  return ev?.source === 'duo' && ev.type === 'duo.human_say';
-}
-
-function isCuriosityFrameEvent(raw: unknown): boolean {
-  const source = (raw as { source?: unknown } | null)?.source;
-  return source === LIFE_ID || source === 'journey';
-}
-
-/** 记录自身写入时点：真实 v2 会话用 context.ts（外部帧事件 ts 兜底）；无则为 0，由调用方决定是否回退 mtime。 */
-function sessionRecordTimeMs(raw: unknown, match?: (event: unknown) => boolean): number {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 0;
-  const rec = raw as Record<string, unknown>;
-  const ctx = rec.context && typeof rec.context === 'object' && !Array.isArray(rec.context)
-    ? rec.context as Record<string, unknown> : null;
-  const direct = typeof ctx?.ts === 'string' ? ctx.ts : (!match && typeof rec.timestamp === 'string' ? rec.timestamp : '');
-  if (direct) {
-    const ms = Date.parse(direct);
-    if (Number.isFinite(ms) && ms > 0) return Math.round(ms);
-  }
-  if (!match) return 0;
-  const frame = ctx?.frame && typeof ctx.frame === 'object' && !Array.isArray(ctx.frame)
-    ? ctx.frame as Record<string, unknown> : null;
-  const events = frame && Array.isArray(frame.events) ? frame.events : [];
-  let best = 0;
-  for (const ev of events) {
-    if (!ev || typeof ev !== 'object' || Array.isArray(ev)) continue;
-    if (!match(ev)) continue;
-    const ts = (ev as Record<string, unknown>).ts;
-    if (typeof ts !== 'string') continue;
-    const ms = Date.parse(ts);
-    if (Number.isFinite(ms) && ms > 0) best = Math.max(best, Math.round(ms));
-  }
-  return best;
-}
-
-/** Coo / Cormini 自动插入的整行计数。仅用于辨认宿主包装，来源只看帧内各条 source。 */
-function deliveryNoticeCount(content: unknown, start?: number): number {
-  const text = Array.isArray(content) && content.length === 1 && content[0]?.type === 'input_text'
-    ? content[0].text : content;
-  if (typeof text !== 'string') return 0;
-  if (start !== undefined && (!Number.isInteger(start) || text[start - 1] !== '\n')) return 0;
-  const line = start === undefined ? text : text.slice(0, start - 1);
-  const match = /^\[system\] ([1-9]\d*) (?:条新事件。|new events?, \d{4}-\d\d-\d\d [A-Z][a-z]{2} \d\d:\d\d(?:–\d\d:\d\d| – \d{4}-\d\d-\d\d [A-Z][a-z]{2} \d\d:\d\d)?\.)$/.exec(line);
-  return match ? Number(match[1]) : 0;
-}
-
-interface SessionInput {
-  sig: string;
-  kind: 'direct' | 'duo' | 'unattributed' | 'curiosity' | 'other-notice' | 'other';
-  atMs: number;
-  sentAtMs?: number;
-}
-
-function sessionActivity() {
-  return { hasHuman: false, humanAtMs: 0, confirmed: false, directAtMs: 0, firstTakeoverMs: 0, trailingUndatedHuman: false, laterNotice: false };
-}
-
-type PendingSessionNotice = { row: SessionInput; count: number; call?: { id: string; sig: string } };
-
-/** tool 模式依次写通知、保留调用、外部帧。拆写时只跨轮留两行的标识、条数与时点。 */
-function sessionInputReader(visit: (input: SessionInput) => void, pending?: PendingSessionNotice) {
-  const flush = () => {
-    if (!pending) return;
-    visit(pending.row);
-    if (pending.call) visit({ sig: pending.call.sig, kind: 'other', atMs: 0 });
-    pending = undefined;
-  };
-  const read = (raw: unknown, sig: string, cutHeader = false) => {
-    const rec = raw as {
-      version?: unknown; role?: unknown; item?: Record<string, unknown>;
-      context?: { ephemeral?: unknown; frame?: { events?: unknown } };
-    } | null;
-    const v2 = rec?.version === 2 && rec.item && typeof rec.item === 'object' && !Array.isArray(rec.item)
-      && rec.context && typeof rec.context === 'object' && !Array.isArray(rec.context);
-    const item = v2 && !rec?.context?.ephemeral ? rec?.item : undefined;
-    const refs = item && rec?.context?.frame?.events;
-    const events = Array.isArray(refs) ? refs : [];
-    const user = item?.type === 'message' && item.role === 'user';
-    const output = item?.type === 'function_call_output';
-    let notice = false;
-    if (pending) {
-      if (!pending.call && item?.type === 'function_call' && item.name === 'external_event_frame'
-        && typeof item.call_id === 'string' && item.call_id) {
-        pending.call = { id: item.call_id, sig };
-        return;
-      }
-      if (pending.call && output && item.call_id === pending.call.id && events.length === pending.count) {
-        pending.row.kind = 'other';
-        notice = true;
-      }
-      flush();
-    }
-    const direct = (user || output) && events.filter(isDirectFrameEvent);
-    if (direct && direct.length) {
-      const atMs = sessionRecordTimeMs(raw, isDirectFrameEvent);
-      // 补投保留事件原时点，新写入的 context.ts 不足以让旧消息接管。旧帧缺事件时点时仍认自身写入时点。
-      let sentAtMs = 0;
-      for (const event of direct) {
-        const sent = event.ts === undefined ? atMs : typeof event.ts === 'string' ? Date.parse(event.ts) : 0;
-        if (sent > sentAtMs && sent <= atMs) sentAtMs = sent;
-      }
-      return visit({ sig, kind: cutHeader ? 'unattributed' : 'direct', atMs, sentAtMs });
-    }
-    if ((user || output) && events.some(isDuoSpeech)) {
-      return visit({ sig, kind: cutHeader ? 'unattributed' : 'duo', atMs: sessionRecordTimeMs(raw, isDuoSpeech) });
-    }
-    // 宿主将内部闹钟、开场与控制台输入写成相同的 user。未标来源的前文只保守让位。
-    let unattributed = !v2 && rec?.role === 'user';
-    if (user) {
-      if (!events.length) {
-        const count = deliveryNoticeCount(item.content);
-        if (count) {
-          pending = { row: { sig, kind: 'unattributed', atMs: sessionRecordTimeMs(raw) }, count };
-          return;
-        }
-        unattributed = true;
-      } else {
-        const start = events[0]?.start;
-        notice = start > 0 && deliveryNoticeCount(item.content, start) === events.length;
-        unattributed = !notice && events.every(ev => Number(ev?.start) > 0);
-      }
-    }
-    if (unattributed) visit({ sig, kind: 'unattributed', atMs: sessionRecordTimeMs(raw) });
-    else if (notice && events.some(isCuriosityFrameEvent)) {
-      visit({ sig, kind: 'curiosity', atMs: sessionRecordTimeMs(raw, isCuriosityFrameEvent) });
-    } else visit({ sig, kind: notice ? 'other-notice' : 'other', atMs: 0 });
-  };
-  return { read, flush, pending: () => pending };
-}
-
-const SESSION_READ_CHUNK_BYTES = 256 * 1024;
-const SESSION_TAIL_SCAN_BYTES = 2 * 1024 * 1024;
-const SESSION_SEEN_SIG_MAX = 8192;
-const SESSION_V2_HEADER = Buffer.from('{"version":2,');
-
-function parseSessionRecordLine(line: Buffer): { ok: boolean; empty?: boolean; obj?: unknown; sig?: string } {
-  const t = line.toString('utf8').replace(/\r$/, '').trim();
-  if (!t) return { ok: false, empty: true };
-  try {
-    const obj = JSON.parse(t);
-    const rec = obj && typeof obj === 'object' && !Array.isArray(obj) ? obj as Record<string, unknown> : null;
-    const item = rec && rec.item && typeof rec.item === 'object' && !Array.isArray(rec.item)
-      ? rec.item as Record<string, unknown>
-      : null;
-    const id = item && typeof item.id === 'string' ? item.id : '';
-    const sig = id ? `id:${id}` : `h:${createHash('sha1').update(t).digest('hex')}`;
-    return { ok: true, obj, sig };
-  } catch {
-    return { ok: false };
-  }
-}
-
-/** 固定块顺序读取文件区间，按原始字节 0x0a 切完整行，避免大文件整块分配与字符串字节偏移漂移。 */
-function readSessionChunkLines(
-  fd: number,
-  from: number,
-  to: number,
-  onLine: (raw: Buffer) => void,
-): { end: number; consumedEnd: number; trailing: Buffer } {
-  const chunk = Buffer.allocUnsafe(SESSION_READ_CHUNK_BYTES);
-  let pos = from;
-  let carry: Buffer = Buffer.alloc(0);
-  let consumedEnd = from;
-  while (pos < to) {
-    const want = Math.min(SESSION_READ_CHUNK_BYTES, to - pos);
-    const got = readSync(fd, chunk, 0, want, pos);
-    if (got <= 0) break;
-    pos += got;
-    const data = carry.length > 0 ? Buffer.concat([carry, chunk.subarray(0, got)]) : chunk.subarray(0, got);
-    let start = 0;
-    for (let nl = data.indexOf(10, start); nl !== -1; nl = data.indexOf(10, start)) {
-      onLine(data.subarray(start, nl));
-      start = nl + 1;
-      consumedEnd = pos - data.length + start;
-    }
-    carry = Buffer.from(data.subarray(start));
-  }
-  return { end: pos, consumedEnd, trailing: carry };
-}
+// 宿主边界守则：不直接读取宿主内部会话文件（session-main.jsonl）或计费日志（usage.jsonl）；
+// 闲暇心跳避让与自主消费窗口统一由本 World 自身运行状态、onRunPhase 钩子与工具调用时间维护。
 
 class WorkSaveError extends Error {
   constructor(rentOnly = false) {
@@ -1544,52 +1359,19 @@ export class LifeWorld implements World {
   private lastHomeCity: string | null = null;
   private lastDiaryDir: string | null = null;
   private lastLibraryDir: string | null = null;
+  private runtimeAmapKey: string | null = null;
 
-  /**
-   * 会话文件的 mtime 基线。
-   *
-   * 「她记得你哪天来过」按会话文件里新增的人类 user 消息判断：宿主会往同一份
-   * session-main.jsonl 追加助手输出与工具调用，单看 mtime 会把助手自己的写入
-   * 误当成人类互动（进而解除闲暇消费护栏）。
-   */
-  private sessionMtime = 0;
+  /** 最近一次已知的活跃互动时点（仅基于本 World 自身工具/面板与运行阶段钩子，不读取宿主内部会话文件）。 */
   private sessionStartedMs = 0;
-  /** 已扫描到的会话文件字节偏移，只检查之后新增的完整行。 */
-  private sessionReadOffset = 0;
-  /** 会话文件 inode；宿主 session.reset 原子重写后用于识别文件已被整体替换。 */
-  private sessionIno = 0;
-  /** 已读过的会话记录指纹（有界），reset 尾部回溯时只把未见过的新记录当新增。 */
-  private sessionSeenSigs = new Set<string>();
-  /** 对话避让含客厅发言和无法分辨的 user，不能据此接管消费。 */
   private lastHumanSessionMs = 0;
-  /** 仅有匹配类型和来源的直接输入可结束自主保护，必须有该记录或该事件自己的时点。 */
   private lastDirectInputMs = 0;
-  /** 旧会话无时点人类行按文件 mtime 得到的互动避让时点（ms）；只供好奇心冷却等避让，绝不作付款授权。 */
   private lastHumanAvoidanceMs = 0;
-  /** 外部事件只让闲暇心跳避让，绝不记来访或作为真人接管消费的依据。 */
   private lastCuriosityEventMs = 0;
-  private sessionPoll = sessionActivity();
-  private pendingSessionNotice?: PendingSessionNotice;
   /** 工具/面板/tick 入口冻结的自主付款来源：跨 await 等待不因晚到消息或模式切换改判人工。 */
   private readonly spendProvenance = new AsyncLocalStorage<{ idle: boolean }>();
 
-  /**
-   * 上一次 tick 跑起来的时刻（内存，不进存档）。
-   *
-   * 这一格是「**她还在过日子吗**」的唯一证据。盘上的 `state.updatedAt` 测不出来 ——
-   * 定时器挂了之后那个数就一直停在那儿，而面板上五条还是好好的，
-   * 看起来一切正常，其实她已经不动了。
-   */
+  /** 上一次 tick 跑起来的时刻（内存，不进存档），用于驱动状态灯存活检查。 */
   private lastTickAt = 0;
-  /**
-   * 基线立过没有。
-   *
-   * **不能用 `sessionMtime === 0` 代判** —— 那会把「文件还不存在」和
-   * 「基线是 0」混成一件事：新用户第一次聊天时文件是刚出现的，
-   * 被当成基线跳过，于是**他第一次来她根本不记得**。
-   * 2026-11-15 端到端跑时抓到的。
-   */
-  private sessionBaselineSet = false;
   /** 用户刚清过生活档案，且之后尚未产生新变动时为 true，防止 stop() 把空档案/旧内存写回复活。 */
   private stateCleared = false;
   /** 清理代次：旧 tick / 工具结算跨 await 返回后不得写入新状态。 */
@@ -2083,6 +1865,20 @@ export class LifeWorld implements World {
         render: () => (this.stateCleared ? null : { text }),
       }, { trigger: 'piggyback' });
     } catch { /* 搭车提示失败不影响聚会状态落盘 */ }
+  }
+
+  /** 睡眠期间收到的鱼市/小店外部通知仅走 pushDeferred（origin 默认 external），绝不写入系统提示词 tellable。 */
+  private pushMarketDeferred(senderKey: string, text: string): void {
+    const host = this.host;
+    if (!host || typeof host.pushDeferred !== 'function' || this.stateCleared) return;
+    try {
+      host.pushDeferred({
+        type: 'life.market',
+        senderKey,
+        tags: ['snapshot'],
+        render: () => (this.stateCleared ? null : { text }),
+      }, { trigger: 'piggyback' });
+    } catch { /* 搭车提示失败不影响小店账务状态 */ }
   }
 
   /** P2 轻量城市体感天气事件：直接复用 currentWeather，同日同事件限 1 次，走 pushDeferred 绝不轰炸。 */
@@ -5343,11 +5139,27 @@ export class LifeWorld implements World {
   }
 
   private resolveAmapKey(): string {
-    return String(this.cfg.amapKey || '').trim()
+    return String(this.runtimeAmapKey || '').trim()
+      || String(this.cfg.amapKey || '').trim()
+      || String(this.opts.keys?.read('LIFE_AMAP_KEY') || '').trim()
       || String(this.opts.secret?.('LIFE_AMAP_KEY') || '').trim()
       || String(process.env.LIFE_AMAP_KEY || '').trim()
+      || String(this.opts.keys?.read('JOURNEY_AMAP_KEY') || '').trim()
       || String(this.opts.secret?.('JOURNEY_AMAP_KEY') || '').trim()
       || String(process.env.JOURNEY_AMAP_KEY || '').trim();
+  }
+
+  private adoptAmapKeyIfConfigured(): void {
+    const entered = String(this.cfg.amapKey ?? '').trim();
+    if (!entered) return;
+    if (this.opts.keys?.write) {
+      try {
+        this.opts.keys.write('LIFE_AMAP_KEY', entered);
+        this.runtimeAmapKey = entered;
+        this.opts.persist?.({ amapKey: '' });
+        (this.cfg as unknown as Record<string, unknown>).amapKey = '';
+      } catch { /* 写入宿主密钥库失败时保留原值避免功能中断 */ }
+    }
   }
 
   private weatherCfgKey(): string {
@@ -6118,12 +5930,12 @@ export class LifeWorld implements World {
             }
             ackIds.push(ev.id);
           } else if (ev.eventType === 'shop.order_created') {
-            const buyerName = String(ev.payload?.buyerName || '城里街坊');
-            const itemName = String(ev.payload?.itemName || '货品');
+            const buyerName = sanitizeExternalText(ev.payload?.buyerName || '城里街坊') || '城里街坊';
+            const itemName = sanitizeExternalText(ev.payload?.itemName || '货品') || '货品';
             const qty = Math.max(1, Math.round(Number(ev.payload?.qty) || 1));
             const rawAmount = ev.payload?.netAmount ?? ev.payload?.sellerGainWhale ?? ev.payload?.totalWhale;
             const amount = typeof rawAmount === 'number' && Number.isFinite(rawAmount) ? rawAmount : 0;
-            const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || '小店');
+            const shopName = sanitizeExternalText(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || '小店') || '小店';
             const msg = `${buyerName}刚在「${shopName}」买走${itemName}×${qty}${amount > 0 ? `（进账 ${amount} 鲸）` : ''}。`;
             gateWhaleLedger(ev, {
               id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
@@ -6135,15 +5947,15 @@ export class LifeWorld implements World {
                 await this.push('life.market', msg, 'debounce');
                 if (!isCurrent()) return;
               } else {
-                remember(this.state, msg, now);
+                this.pushMarketDeferred(`market-inbox:${ev.id}`, msg);
                 this.saveDeliveredState();
               }
               ackIds.push(ev.id);
             }
           } else if (ev.eventType === 'shop.npc_sold') {
-            const buyerName = String(ev.payload?.buyerName || '城里街坊');
-            const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || '小店');
-            const itemName = String(ev.payload?.itemName || '货品');
+            const buyerName = sanitizeExternalText(ev.payload?.buyerName || '城里街坊') || '城里街坊';
+            const shopName = sanitizeExternalText(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || '小店') || '小店';
+            const itemName = sanitizeExternalText(ev.payload?.itemName || '货品') || '货品';
             const qty = Math.max(1, Math.round(Number(ev.payload?.qty) || 1));
             const rawAmount = ev.payload?.netAmount ?? ev.payload?.sellerGainWhale ?? ev.payload?.totalWhale;
             const amount = typeof rawAmount === 'number' && Number.isFinite(rawAmount) ? rawAmount : 0;
@@ -6158,29 +5970,29 @@ export class LifeWorld implements World {
                 await this.push('life.market', msg, 'debounce');
                 if (!isCurrent()) return;
               } else {
-                remember(this.state, msg, now);
+                this.pushMarketDeferred(`market-inbox:${ev.id}`, msg);
                 this.saveDeliveredState();
               }
               ackIds.push(ev.id);
             }
           } else if (ev.eventType === 'shop.gig_accepted') {
-            const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || 'Live House');
-            const performerName = String(ev.payload?.performerName || '驻唱歌手');
-            const theme = String(ev.payload?.theme || '现场专场');
-            const ticketName = String(ev.payload?.ticketName || theme);
+            const shopName = sanitizeExternalText(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || 'Live House') || 'Live House';
+            const performerName = sanitizeExternalText(ev.payload?.performerName || '驻唱歌手') || '驻唱歌手';
+            const theme = sanitizeExternalText(ev.payload?.theme || '现场专场') || '现场专场';
+            const ticketName = sanitizeExternalText(ev.payload?.ticketName || theme) || theme;
             const msg = `${performerName}已应征「${shopName}」的「${theme}」驻唱招募，门票「${ticketName}」已自动挂上货架。`;
             if (!isAsleep(this.state, now)) {
               await this.push('life.market', msg, 'debounce');
               if (!isCurrent()) return;
             } else {
-              remember(this.state, msg, now);
+              this.pushMarketDeferred(`market-inbox:${ev.id}`, msg);
               this.saveDeliveredState();
             }
             ackIds.push(ev.id);
           } else if (ev.eventType === 'shop.gig_royalty') {
-            const shopName = String(ev.payload?.shopName || 'Live House');
-            const buyerName = String(ev.payload?.buyerName || '乐迷');
-            const itemName = String(ev.payload?.itemName || '演出门票');
+            const shopName = sanitizeExternalText(ev.payload?.shopName || 'Live House') || 'Live House';
+            const buyerName = sanitizeExternalText(ev.payload?.buyerName || '乐迷') || '乐迷';
+            const itemName = sanitizeExternalText(ev.payload?.itemName || '演出门票') || '演出门票';
             const rawRoyalty = ev.payload?.royaltyWhale;
             const royaltyWhale = typeof rawRoyalty === 'number' && Number.isFinite(rawRoyalty) ? rawRoyalty : 0;
             const msg = `${buyerName}买了「${shopName}」的「${itemName}」，你的驻唱分成到账 +${royaltyWhale} 鲸。`;
@@ -6194,7 +6006,7 @@ export class LifeWorld implements World {
                 await this.push('life.market', msg, 'debounce');
                 if (!isCurrent()) return;
               } else {
-                remember(this.state, msg, now);
+                this.pushMarketDeferred(`market-inbox:${ev.id}`, msg);
                 this.saveDeliveredState();
               }
               ackIds.push(ev.id);
@@ -6569,7 +6381,7 @@ export class LifeWorld implements World {
     this.state.activity = {
       kind: 'act',
       id: 'neighbor_errand',
-      label: `帮${employer}照料农牧场`,
+      label: '帮同城街坊照料农牧场',
       from: now.toISOString(),
       until,
       minutes: mins,
@@ -6581,17 +6393,17 @@ export class LifeWorld implements World {
       errandPay: pay,
       errandEmployer: employer,
       mood: {
-        text: `帮街坊${employer}照料好了农牧场，挣到 +${pay} 元零花钱`,
+        text: `帮同城街坊照料好了农牧场，挣到 +${pay} 元零花钱`,
         kind: 'good',
         hours: 4,
       },
-      scene: `${employer}家的农牧场`,
+      scene: '同城街坊家的农牧场',
     };
     stampActivityZone(this.state);
     this.otherStallsCache = this.otherStallsCache
       .map((st) => (st.id === match.id ? { ...st, stock: st.stock - 1 } : st))
       .filter((st) => st.stock > 0);
-    remember(this.state, `在鱼市街接下街坊${employer}的委托「${errandItem}」，过去帮忙照料（约 ${mins} 分钟，完工挣 +${pay} 元）。`, now);
+    remember(this.state, `在鱼市街接下一单同城街坊农牧代管委托，过去帮忙照料（约 ${mins} 分钟，完工挣 +${pay} 元）。`, now);
     this.state.updatedAt = now.toISOString();
     this.saveDeliveredState();
     this.emitLifeBroadcast(now);
@@ -6828,7 +6640,7 @@ export class LifeWorld implements World {
         } else {
           remember(
             this.state,
-            `街坊${d.buyerPet}稍晚点接了之前的农牧代管单（今天已先由自动照料照看完毕，不再重复扣费）。`,
+            '一位同城街坊稍晚点接了之前的农牧代管单（今天已先由自动照料照看完毕，不再重复扣费）。',
             now,
           );
         }
@@ -6872,7 +6684,7 @@ export class LifeWorld implements World {
         payee: d.buyerPet,
         note: `鱼市街售出：${d.item}×${d.qty}`,
       });
-      remember(this.state, `鱼市街摊上的「${d.item}」被${d.buyerPet}买走了 ${d.qty} 份，进账 ${income} 元。`, now);
+      remember(this.state, `鱼市街摊位售出 ${d.qty} 份货品，进账 ${income} 元。`, now);
     }
     if (changed) {
       this.state.settledDeals = this.state.settledDeals.slice(-200);
@@ -7580,35 +7392,12 @@ export class LifeWorld implements World {
         } catch { /* ignore */ }
       }
     }
-    /*
-     * 基线：启动那一刻文件的时间戳。之后变了才算「他又说过话」。
-     * 启动时文件不存在（`0`）就不算立过基线 —— 它第一次出现说明他刚聊过，要记。
-     */
-    this.sessionMtime = this.sessionStamp();
-    this.sessionBaselineSet = this.sessionMtime > 0;
-    this.sessionReadOffset = 0;
-    this.sessionIno = 0;
+    this.adoptAmapKeyIfConfigured();
+    // 严守宿主边界：不读取宿主内部 session-main.jsonl，互动避让与回合结束由本 World 工具/面板与 onRunPhase 维护。
     this.lastCuriosityEventMs = 0;
-    this.pendingSessionNotice = undefined;
-    let baselineHuman = sessionActivity();
-    if (this.sessionBaselineSet) {
-      try {
-        const st = statSync(join(this.opts.dataDir, 'session-main.jsonl'));
-        this.sessionReadOffset = st.size;
-        this.sessionIno = st.ino || 0;
-        baselineHuman = this.seedSessionSeenSigs(st.size);
-      } catch {
-        this.sessionReadOffset = 0;
-      }
-    }
-    // 对话可以保守让位。消费接管只认桌宠或控制台直接输入的可信时点，不能拿文件 mtime 补证。
-    this.lastHumanSessionMs = baselineHuman.humanAtMs;
-    this.lastDirectInputMs = baselineHuman.directAtMs;
-    this.recordFirstTakeover(baselineHuman);
-    // 避让另记：末尾旧无时点人类行的文件 mtime 只用于互动避让（好奇心冷却等），不进入付款授权。
-    this.lastHumanAvoidanceMs = baselineHuman.hasHuman
-      ? Math.max(baselineHuman.humanAtMs, baselineHuman.trailingUndatedHuman ? this.sessionMtime : 0)
-      : 0;
+    this.lastHumanSessionMs = 0;
+    this.lastDirectInputMs = 0;
+    this.lastHumanAvoidanceMs = 0;
     /* 刚起来算活着 —— 否则第一分钟灯就是红的，白白吓人一次。 */
     this.journey = readJourney(this.opts.dataDir, this.now());
     if (this.cfg.dlcCompanionEnabled && Array.isArray(this.journey.pendingReturnBundles) && this.journey.pendingReturnBundles.length > 0) {
@@ -7807,7 +7596,6 @@ export class LifeWorld implements World {
       const now = this.now();
       const nowMs = now.getTime();
       /* 已渲染并送达就按事件实际归属日计次与锁定主题冷却；预算/互动只在入队和渲染前拦未送达事件。 */
-      if (this.pollSessionHumanInput()) this.noteHumanSessionInput(now);
       this.state.curiosityHeartbeat = this.state.curiosityHeartbeat ?? freshCuriosityHeartbeatState(attempt.date);
       commitCuriosityDelivered(
         this.state.curiosityHeartbeat,
@@ -7899,266 +7687,25 @@ export class LifeWorld implements World {
     this.timer.unref?.();
   }
 
-  /* ---------------- 他来过没有 ---------------- */
+  /* ---------------- 互动记录（严守宿主隔离，零文件读取 session-main.jsonl） ---------------- */
 
-  private sessionStamp(): number {
-    try {
-      return statSync(join(this.opts.dataDir, 'session-main.jsonl')).mtimeMs;
-    } catch {
-      return 0;
-    }
-  }
-
-  private rememberSessionSig(sig: string): void {
-    if (!sig) return;
-    const seen = this.sessionSeenSigs;
-    if (seen.has(sig)) return;
-    seen.add(sig);
-    if (seen.size > SESSION_SEEN_SIG_MAX) {
-      const oldest = seen.values().next().value;
-      if (oldest !== undefined) seen.delete(oldest);
-    }
-  }
-
-  /** 只在尾窗内解析。若文件第一行仅缺 v2 固定头的一部分，可辨认完整通知，不能据此授权。 */
-  private readSessionTailWindow(
-    size: number,
-    onRecord: (input: SessionInput) => void,
-  ): { consumedEnd: number } {
-    const reader = sessionInputReader(onRecord);
-    const path = join(this.opts.dataDir, 'session-main.jsonl');
-    const start = Math.max(0, size - SESSION_TAIL_SCAN_BYTES);
-    let consumedEnd = start;
-    const fd = openSync(path, 'r');
-    try {
-      let skipFirst = false, cutHeader = false;
-      if (start > 0) {
-        const prev = Buffer.allocUnsafe(1);
-        const got = readSync(fd, prev, 0, 1, start - 1);
-        skipFirst = got === 1 && prev[0] !== 10;
-        cutHeader = skipFirst && start < SESSION_V2_HEADER.length && prev[0] === SESSION_V2_HEADER[start - 1];
-      }
-      let first = true;
-      const handle = (line: Buffer): void => {
-        if (first) {
-          first = false;
-          if (skipFirst) {
-            if (!cutHeader || !line.subarray(0, SESSION_V2_HEADER.length - start).equals(SESSION_V2_HEADER.subarray(start))) return;
-            const parsed = parseSessionRecordLine(Buffer.concat([SESSION_V2_HEADER.subarray(0, start), line]));
-            if (parsed.ok && parsed.sig) reader.read(parsed.obj, parsed.sig, true);
-            return;
-          }
-        }
-        const parsed = parseSessionRecordLine(line);
-        if (parsed.ok && parsed.sig) reader.read(parsed.obj, parsed.sig);
-      };
-      const res = readSessionChunkLines(fd, start, size, handle);
-      consumedEnd = res.consumedEnd;
-      if (res.trailing.length > 0 && !(first && skipFirst)) {
-        const parsed = parseSessionRecordLine(res.trailing);
-        if (parsed.ok && parsed.sig) {
-          reader.read(parsed.obj, parsed.sig);
-          consumedEnd = res.end;
-        }
-      }
-      this.pendingSessionNotice = reader.pending();
-    } finally {
-      closeSync(fd);
-    }
-    return { consumedEnd };
-  }
-
-  private trackSessionInput(activity: ReturnType<typeof sessionActivity>, row: SessionInput): void {
-    activity.trailingUndatedHuman = false;
-    if (row.kind === 'direct' || row.kind === 'duo' || row.kind === 'unattributed') {
-      activity.hasHuman = true;
-      activity.trailingUndatedHuman = !row.atMs;
-      activity.humanAtMs = Math.max(activity.humanAtMs, row.atMs);
-      activity.laterNotice = false;
-      if (row.kind !== 'unattributed') activity.confirmed = true;
-      if (row.kind === 'direct' && row.sentAtMs && row.atMs <= this.now().getTime()) {
-        const start = this.state.curiosityHeartbeat?.idleTurnStartedAtMs ?? 0;
-        // 已在本次挂载内排队的真人输入可以和心跳一起送达。跨重启补投或早于既有回合的旧帧只能让位。
-        if (row.atMs >= this.sessionStartedMs && row.sentAtMs < this.sessionStartedMs) return;
-        if (row.atMs >= start && row.sentAtMs < start) return;
-        activity.directAtMs = Math.max(activity.directAtMs, row.atMs);
-        if (start && row.atMs > start && (!activity.firstTakeoverMs || row.atMs < activity.firstTakeoverMs)) {
-          activity.firstTakeoverMs = row.atMs;
-        }
-      }
-    } else if (row.kind === 'other-notice' || row.kind === 'curiosity') {
-      activity.laterNotice = true;
-      if (row.kind === 'curiosity') {
-        this.lastCuriosityEventMs = Math.max(this.lastCuriosityEventMs, Math.min(this.now().getTime(), row.atMs));
-      }
-    }
-  }
-
-  private seedSessionSeenSigs(size: number) {
-    const activity = sessionActivity();
-    try {
-      this.readSessionTailWindow(size, row => {
-        this.rememberSessionSig(row.sig);
-        this.trackSessionInput(activity, row);
-      });
-    } catch { /* 读不到就当没有历史指纹，后续有界尾部仍可识别新消息 */ }
-    return activity;
-  }
-
-  private finishSessionPoll(activity: ReturnType<typeof sessionActivity>, mtimeMs: number, rescan: boolean): boolean {
-    const { hasHuman, humanAtMs, trailingUndatedHuman } = activity;
-    const mtime = Number.isFinite(mtimeMs) && mtimeMs > 0 ? Math.round(mtimeMs) : 0;
-    // 仅增量末尾的无时点旧 user 可用 mtime 兼容。重扫不猜付款接管，后到的通知也不能给已知真人时点续期。
-    if (!rescan && trailingUndatedHuman && !humanAtMs) activity.humanAtMs = mtime;
-    this.sessionPoll = activity;
-    return hasHuman;
-  }
-
-  private incrementalSessionReader(activity: ReturnType<typeof sessionActivity>) {
-    return sessionInputReader(row => {
-      if (this.sessionSeenSigs.has(row.sig)) return;
-      this.rememberSessionSig(row.sig);
-      this.trackSessionInput(activity, row);
-    }, this.pendingSessionNotice);
-  }
-
-  /** 下一轮无新增、或即将作出投递决定时停止等配对。单独照抄计数的 user 仍可让心跳让位。 */
-  private finishPendingNotice(now: Date): void {
-    if (!this.pendingSessionNotice) return;
-    const activity = sessionActivity();
-    this.incrementalSessionReader(activity).flush();
-    this.pendingSessionNotice = undefined;
-    if (this.finishSessionPoll(activity, this.sessionMtime, false)) this.noteHumanSessionInput(now);
-  }
-
-  /** 文件被重置/整体替换或增量起点落在行中时，回溯有界尾部窗口找最后已知记录之后的新真人输入。 */
-  private rescanSessionTailForHuman(stat: { size: number; ino: number; mtimeMs: number }): boolean {
-    const records: SessionInput[] = [];
-    let consumedEnd = stat.size;
-    try {
-      const res = this.readSessionTailWindow(stat.size, row => records.push(row));
-      consumedEnd = res.consumedEnd;
-    } catch {
-      return false;
-    }
-    let lastKnown = -1;
-    for (let i = records.length - 1; i >= 0; i--) {
-      if (this.sessionSeenSigs.has(records[i].sig)) { lastKnown = i; break; }
-    }
-    const activity = sessionActivity();
-    for (let i = lastKnown + 1; i < records.length; i++) {
-      this.trackSessionInput(activity, records[i]);
-    }
-    for (const r of records) this.rememberSessionSig(r.sig);
-    this.sessionReadOffset = consumedEnd;
-    this.sessionIno = stat.ino || 0;
-    this.sessionMtime = stat.mtimeMs;
-    return this.finishSessionPoll(activity, stat.mtimeMs, true);
-  }
-
-  /** 轮询新增完整行，返回值只表示有对话需要让位，不能用来判断是否可结束自主消费保护。 */
-  private pollSessionHumanInput(): boolean {
-    this.sessionPoll = sessionActivity();
-    const path = join(this.opts.dataDir, 'session-main.jsonl');
-    let stat: Stats;
-    try {
-      stat = statSync(path);
-    } catch {
-      return false;
-    }
-    if (!this.sessionBaselineSet) {
-      this.sessionBaselineSet = true;
-      this.sessionReadOffset = 0;
-      this.sessionIno = 0;
-    } else {
-      const replaced = this.sessionIno !== 0 && (stat.ino || 0) !== this.sessionIno;
-      if (replaced || stat.size < this.sessionReadOffset) return this.rescanSessionTailForHuman(stat);
-      if (stat.size === this.sessionReadOffset) {
-        /* 同尺寸就地重写/纯 touch 也要确认没有新真人记录。 */
-        if (stat.mtimeMs !== this.sessionMtime) return this.rescanSessionTailForHuman(stat);
-        this.finishPendingNotice(this.now());
-        return false;
-      }
-    }
-    const activity = sessionActivity();
-    let consumed = this.sessionReadOffset;
-    let aborted = false;
-    let firstNonEmpty = false;
-    const reader = this.incrementalSessionReader(activity);
-    try {
-      const fd = openSync(path, 'r');
-      try {
-        const res = readSessionChunkLines(fd, this.sessionReadOffset, stat.size, (line) => {
-          if (aborted) return;
-          const parsed = parseSessionRecordLine(line);
-          if (parsed.empty) return;
-          if (!firstNonEmpty) {
-            firstNonEmpty = true;
-            if (!parsed.ok && this.sessionReadOffset > 0) {
-              aborted = true;
-              return;
-            }
-          }
-          if (parsed.ok && parsed.sig) reader.read(parsed.obj, parsed.sig);
-        });
-        consumed = res.consumedEnd;
-        if (!aborted && res.trailing.length > 0) {
-          /* 末行还没写完就留到下次；完整 JSON 单行（无换行旧格式）可直接消费。 */
-          const parsed = parseSessionRecordLine(res.trailing);
-          if (!firstNonEmpty && !parsed.ok && !parsed.empty && this.sessionReadOffset > 0) {
-            aborted = true;
-          } else if (parsed.ok && parsed.sig) {
-            reader.read(parsed.obj, parsed.sig);
-            consumed = res.end;
-          }
-        }
-        this.pendingSessionNotice = reader.pending();
-      } finally {
-        closeSync(fd);
-      }
-    } catch {
-      return false;
-    }
-    if (aborted) return this.rescanSessionTailForHuman(stat);
-    this.sessionReadOffset = consumed;
-    this.sessionMtime = stat.mtimeMs;
-    this.sessionIno = stat.ino || 0;
-    return this.finishSessionPoll(activity, stat.mtimeMs, false);
-  }
-
-  /** 两次输入之间发起的付款已属人工，不能因同轮读到后一句而把接管推迟。 */
-  private recordFirstTakeover({ firstTakeoverMs, directAtMs }: ReturnType<typeof sessionActivity>): void {
-    const hb = this.state.curiosityHeartbeat;
-    if (!hb || !firstTakeoverMs || (hb.idleTurnEndedAtMs !== undefined && hb.idleTurnEndedAtMs <= firstTakeoverMs)) return;
-    hb.idleTurnEndedAtMs = firstTakeoverMs;
-    hb.lastHumanAtMs = Math.max(hb.lastHumanAtMs ?? 0, directAtMs);
-    this.stateSaveDirty = true;
-  }
-
-  private noteHumanSessionInput(now: Date): void {
+  /** 面板主动交互或外部显式操作时记录本 World 内的互动与来访时间。 */
+  private recordDirectInteraction(now: Date): void {
     const nowMs = now.getTime();
-    const { hasHuman, humanAtMs, confirmed, directAtMs: t, laterNotice } = this.sessionPoll;
-    this.recordFirstTakeover(this.sessionPoll);
-    this.sessionPoll = sessionActivity();
-    if (!hasHuman) return;
-    const at = Math.min(nowMs, humanAtMs);
-    this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, at);
-    const fileAt = Math.round(this.sessionMtime) || nowMs;
-    const avoidAt = at && (confirmed || laterNotice) ? at : Math.min(nowMs, Math.max(at, fileAt));
-    this.lastHumanAvoidanceMs = Math.max(this.lastHumanAvoidanceMs, avoidAt);
-    if (!confirmed) return;
-    this.recentConversation = [...this.recentConversation.slice(-2), at || avoidAt];
+    this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, nowMs);
+    this.lastHumanAvoidanceMs = Math.max(this.lastHumanAvoidanceMs, nowMs);
+    this.lastDirectInputMs = Math.max(this.lastDirectInputMs, nowMs);
+    this.recentConversation = [...this.recentConversation.slice(-2), nowMs];
     const hb = this.state.curiosityHeartbeat;
     const turnStart = Math.max(Number(hb?.idleTurnStartedAtMs) || 0, this.curiosityIdleTurnStartedMs || 0);
-    const endsTurn = t > 0 && (turnStart <= 0 || t > turnStart);
-    if (t > 0) {
-      this.lastDirectInputMs = Math.max(this.lastDirectInputMs, t);
-      if (endsTurn) {
-        this.curiosityIdleTurnActive = false;
-        this.curiosityIdleTurnStartedMs = 0;
-      }
-      if (hb) {
-        hb.lastHumanAtMs = Math.max(hb.lastHumanAtMs ?? 0, t);
+    if (turnStart <= 0 || nowMs > turnStart) {
+      this.curiosityIdleTurnActive = false;
+      this.curiosityIdleTurnStartedMs = 0;
+    }
+    if (hb) {
+      hb.lastHumanAtMs = Math.max(hb.lastHumanAtMs ?? 0, nowMs);
+      if (hb.idleTurnStartedAtMs && hb.idleTurnEndedAtMs === undefined && nowMs > hb.idleTurnStartedAtMs) {
+        hb.idleTurnEndedAtMs = nowMs;
       }
     }
     this.stateSaveDirty = true;
@@ -8174,11 +7721,9 @@ export class LifeWorld implements World {
     }
   }
 
-  /** 会话输入可让位，只有已识别的真人发言或操作才记来访。 */
-  private checkPresence(now: Date): void {
-    if (this.sessionStamp() <= 0) return;
-    if (!this.pollSessionHumanInput()) return;
-    this.noteHumanSessionInput(now);
+  /** 严守宿主边界：不再扫描宿主 session-main.jsonl，保留空钩子以兼容既有 tick 调用链。 */
+  private checkPresence(_now: Date): void {
+    // 活跃互动改由工具调用、面板操作与宿主 onRunPhase 生命周期维护。
   }
 
   /* ---------------- 推进 ---------------- */
@@ -9685,14 +9230,12 @@ export class LifeWorld implements World {
       this.curiosityIdleTurnStartedMs = 0;
       return false;
     }
-    /* 实时探测 session-main.jsonl 新增行，绝不依赖 60s tick 才刷新的过期缓存；只认人类消息。 */
-    if (this.pollSessionHumanInput()) this.noteHumanSessionInput(now);
     if (this.lastDirectInputMs > lastDelivered) {
       this.curiosityIdleTurnActive = false;
       this.curiosityIdleTurnStartedMs = 0;
       return false;
     }
-    /* 未处于明确的闲暇激活回合（例如无 session-main.jsonl 或已由 onRunPhase 结束回合）时绝不盲锁人类消费。 */
+    /* 未处于明确的闲暇激活回合（例如已由 onRunPhase 结束回合）时绝不盲锁人类消费。 */
     if (!this.curiosityIdleTurnActive || this.curiosityIdleTurnStartedMs < lastDelivered) {
       return false;
     }
@@ -9726,7 +9269,7 @@ export class LifeWorld implements World {
   }
 
   private refreshSessionHumanBeforeDecision(): void {
-    if (this.pollSessionHumanInput()) this.noteHumanSessionInput(this.now());
+    // 不直接读取宿主内部会话文件，接管状态由本 World 自身运行状态与 onRunPhase 维护。
   }
 
   /** 异步返回后按冻结来源复核：原自主票只可保持/收紧（后到真人接管、模式变化、额度不足均拒绝），绝不当人工放行。 */
@@ -10119,7 +9662,6 @@ export class LifeWorld implements World {
     if (this.stateCleared || generation !== this.stateGeneration) return;
     const cfg = normalizeCuriosityConfig(this.cfg);
     if (cfg.mode === 'off') return;
-    this.finishPendingNotice(now);
     const j = readJourney(this.opts.dataDir, now);
     this.journey = j;
     const hm = herLocalMoment(j, now);
@@ -10281,8 +9823,6 @@ export class LifeWorld implements World {
       const renderCuriosity = (): string | null => {
         const cur = this.now();
         if (this.stateCleared || attempt.generation !== this.stateGeneration) return null;
-        if (this.pollSessionHumanInput()) this.noteHumanSessionInput(cur);
-        this.finishPendingNotice(cur);
         const curCfg = normalizeCuriosityConfig(this.cfg);
         if (curCfg.mode !== 'active') return null;
         if (isAsleep(this.state, cur) || isBusy(this.state, cur) || Boolean(activeSickCondition(this.state, cur))) {
@@ -11175,7 +10715,7 @@ export class LifeWorld implements World {
               lockOk = false;
               lockReason = `合租迁入目标城市「${a.townName}」失败：${('reason' in mv && mv.reason) ? mv.reason : '当前状态不可迁居'}`;
             } else {
-              remember(this.state, `为与 ${ticket.partnerName} 合租，先免费迁往了「${mv.townName || a.townName}」。`, now);
+              remember(this.state, `为办理合租，先免费迁往了「${sanitizePromptToken(mv.townName || a.townName, 24)}」。`, now);
             }
           }
           if (lockOk && this.state.home.tier !== a.homeTier) {
@@ -11204,7 +10744,7 @@ export class LifeWorld implements World {
                   account: 'own', ownDelta: -depYuan, allowanceDelta: 0,
                   category: 'living', purpose: 'deposit',
                 });
-                remember(this.state, `已用自有资金 ¥${depYuan} 缴付与 ${ticket.partnerName} 合租的押金。`, now);
+                remember(this.state, `已用自有资金 ¥${depYuan} 缴付合租押金。`, now);
               } else {
                 lockOk = false;
                 lockReason = deb.reason || `自有资金不足（需 ¥${depYuan}），未扣押金且不动用零花钱`;
@@ -11231,7 +10771,7 @@ export class LifeWorld implements World {
               kind: 'dissolve_ack', leaseId: a.leaseId, opId: ackKey, amountCents: 0, atMs: nowMs,
             }, 120);
             pushAppliedId(sl.appliedIds, ackKey);
-            remember(this.state, `与 ${ticket.partnerName} 的合租已解除，房租恢复个人全额结算，家居各自保留。`, now);
+            remember(this.state, '当前合租已解除，房租恢复个人全额结算，家居各自保留。', now);
             dirty = true;
           }
         }
@@ -11262,7 +10802,7 @@ export class LifeWorld implements World {
                 note: `合租${label}（仅扣 ownCash）`,
                 account: 'own', ownDelta: -yuan, allowanceDelta: 0, category: 'living', purpose: 'lease_transfer',
               });
-              remember(this.state, `${label} ¥${yuan} 已用自有资金付出（对方：${pt.peerName || '室友'}）。`, now);
+              remember(this.state, `${label} ¥${yuan} 已用自有资金付出。`, now);
             }
           } else {
             creditWallet(this.state, yuan, 'own', { countAsEarned: false });
@@ -11456,7 +10996,6 @@ export class LifeWorld implements World {
         reason: '缺可信首发时点（票据未携带有效原始发起时间），不得默认按真人/非闲暇放行（未预占、未写日桶）。',
       };
     }
-    if (this.pollSessionHumanInput()) this.noteHumanSessionInput(this.now());
     const turnAtAuth = this.idleTurnStatusAt(authMs);
     if (turnAtAuth.takeoverAfter) {
       return {
@@ -15978,7 +15517,7 @@ export class LifeWorld implements World {
   }
 
   private computeWorkshopDirSig(): string {
-    const modsDir = join(this.opts.dataDir, 'mods');
+    const modsDir = modsRootDir(this.opts.dataDir);
     if (!existsSync(modsDir)) return 'none';
     try {
       const parts: string[] = [];
@@ -18195,8 +17734,8 @@ export class LifeWorld implements World {
           const wakeHm = fmtHm(this.state.asleepUntil, j);
           const willBe = Math.min(100, Math.round(this.state.vitals.energy + SLEEP_ENERGY_PER_HOUR * 8));
           const sleepPrefHint = this.useSleepPrefix()
-            ? `睡着期间如果他搭话且你暂不起来，回复最开头请加上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀。`
-            : '已关闭睡眠状态前缀：睡着期间如果他搭话且你暂不起来，直接自然回复即可，无需加睡眠前缀。';
+            ? `睡着期间如果对方搭话且你暂不起来，回复最开头请加上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀。`
+            : '已关闭睡眠状态前缀：睡着期间如果对方搭话且你暂不起来，直接自然回复即可，无需加睡眠前缀。';
           return {
             text: `睡下了，八小时后醒（大约 ${wakeHm}）。这会儿精力 ${Math.round(this.state.vitals.energy)}，`
               + `睡满的话醒来大约 ${willBe}。睡着这段时间，除了「起来」（wake），别的事都做不了。`
@@ -19580,14 +19119,14 @@ export class LifeWorld implements World {
         required: ['what'],
         properties: {
           what: { type: 'string', description: '留下了什么。' },
-          from: { type: 'string', description: '谁留的（默认「他」）。' },
+          from: { type: 'string', description: '谁留的（默认「对方」）。' },
         },
       },
       tags: ['write'],
       handler: async (args: any) => {
         const now = this.now();
         await this.settleBeforeTool(now);
-        const r = applyGift(this.state, String(args?.what ?? ''), String(args?.from ?? '他'), now, this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)));
+        const r = applyGift(this.state, String(args?.what ?? ''), String(args?.from ?? '对方'), now, this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)));
         if (!r.ok) return { text: r.reason ?? '今天留不下了。' };
         try { this.persistState(this.state); } catch { /* 下一跳会再存 */ }
         return { text: `收下了：${r.gift?.what}。放在屋里了。` };
@@ -21335,7 +20874,7 @@ export class LifeWorld implements World {
           addKnowledgeProgress(this.state.knowledgeSystem, 0.25, 'music', now.getTime());
         }
         acceptLedger.acceptedShopGigs = Array.from(new Set([...(acceptLedger.acceptedShopGigs ?? []), acceptKey])).slice(-200);
-        remember(this.state, `应征了「${accRes.data.shopName}」的《${accRes.data.theme}》[${accRes.data.genre}] 驻唱${feeTxt}${shareTxt}。`, now);
+        remember(this.state, `应征了一场本地小店驻唱演出${feeTxt}${shareTxt}。`, now);
       }
       this.saveDeliveredState();
       await this.execShopOpInner('list', {}, now, generation, { keepOwnCacheOnEmpty: true });
@@ -23712,13 +23251,19 @@ export class LifeWorld implements World {
                   const tag = a.tier === 'headline_global' ? '全服头牌' : a.tier === 'headline_local' ? '本城头牌' : a.tier === 'chalkboard' ? '街口黑板' : '招贴';
                   const priceTxt = a.currentUnitPrice !== undefined ? `${a.currentUnitPrice}${a.currency === 'whale' ? '鲸' : '元'}` : '';
                   const pct = a.markupPct !== undefined ? `溢价${a.markupPct >= 0 ? '+' : ''}${a.markupPct}%` : '';
-                  return `[${tag}]店主手写牌面「${a.slogan || '今日开张'}」·${a.itemName}${priceTxt ? ` ${priceTxt}` : ''}${pct}${a.circuitBroken ? '（溢价熔断中）' : ''}`;
+                  const safeSlogan = sanitizeExternalText(a.slogan || '今日开张') || '今日开张';
+                  const safeItem = sanitizeExternalText(a.itemName || '货品') || '货品';
+                  return `[${tag}]店主手写牌面「${safeSlogan}」·${safeItem}${priceTxt ? ` ${priceTxt}` : ''}${pct}${a.circuitBroken ? '（溢价熔断中）' : ''}`;
                 });
                 return `[街口招贴] 鱼市街此刻有 ${ads.length} 张在投招贴（店主手写牌面）：${lines.join('；')}。逛摊时可用 life_buy(action="ad_board") 细看，或到摊前试吃/领 9 折熟客条。`;
               }
               const ads = this.offlineBoardAds(curNow);
               if (!ads.length) return null;
-              const lines = ads.slice(0, 4).map((a) => `[${a.tier === 'chalkboard' ? '街口黑板' : '本城头牌'}]店主手写牌面「${a.slogan || '今日开张'}」·${a.itemName} ${a.unitPrice}鲸（单机历史招贴仅展示）`);
+              const lines = ads.slice(0, 4).map((a) => {
+                const safeSlogan = sanitizeExternalText(a.slogan || '今日开张') || '今日开张';
+                const safeItem = sanitizeExternalText(a.itemName || '货品') || '货品';
+                return `[${a.tier === 'chalkboard' ? '街口黑板' : '本城头牌'}]店主手写牌面「${safeSlogan}」·${safeItem} ${a.unitPrice}鲸（单机历史招贴仅展示）`;
+              });
               return `[单机集市招贴] 本地寄售摊有 ${ads.length} 张在投招贴（店主手写牌面）：${lines.join('；')}。`;
             },
           });
@@ -24627,7 +24172,7 @@ export class LifeWorld implements World {
       });
       const line = `[鱼的小店] 在「${r.shopName}」花了 ${r.totalWhale} 鲸联券买了${applied.qualityLabel}「${r.itemName}」${r.isRegular ? '（老熟客）' : ''}。`;
       addDiaryLine(ledger, now, this.inJourneyTrip(jNow), line);
-      remember(draft, `逛「${r.shopName}」（${r.shopTypeName}）买了${applied.qualityLabel}「${r.itemName}」（${r.totalWhale}鲸）。`, now);
+      remember(draft, `逛了一家${r.shopTypeName || '街坊小店'}，买了${applied.qualityLabel}货品（${r.totalWhale}鲸）。`, now);
       if (this.cfg.dlcCompanionEnabled && draft.whale?.purchase === undefined) {
         const mapped = SHOP_TYPE_TO_HOBBY[r.shopType];
         if (mapped && r.shopId) {
@@ -26065,7 +25610,10 @@ export class LifeWorld implements World {
             : (localTag ? `在${localTag}的摊子上` : '在早市');
           const shipDetail = shippingFee > 0 ? `（含货款 ${itemSubtotal} 元 + 跨城快递费 ${shippingFee} 元）` : '';
           if (buyDeb) {
-            remember(draft, `${placePhrase}买了${item}（${price} 元${shippingFee > 0 ? `，含快递 ${shippingFee} 元` : ''}）。`, now);
+            const safeRememberBuy = isRemote
+              ? `在鱼市街购入了一份街坊摊货（${price} 元${shippingFee > 0 ? `，含快递 ${shippingFee} 元` : ''}）。`
+              : `${placePhrase}买了${item}（${price} 元）。`;
+            remember(draft, safeRememberBuy, now);
             const cashRec = {
               id: `buy-${now.getTime().toString(36)}-${slugOf(item)}-${price}-${randomUUID().slice(0, 8)}`,
               ts: now.toISOString(),
@@ -29182,7 +28730,7 @@ export class LifeWorld implements World {
       ? '手头偏紧，每天还有房租和吃饭开销'
       : '手头还算宽裕，够挑顿好的犒劳自己或留着出门';
     const giftedTotal = Math.round(s.money.giftedTotal ?? 0);
-    const giftPiece = giftedTotal > 0 ? ` / 他给 ${giftedTotal}` : '';
+    const giftPiece = giftedTotal > 0 ? ` / 零花赠与 ${giftedTotal}` : '';
     parts.push(`钱：${formatWalletBrief(s.money)}（自己挣 ${s.money.earned}${giftPiece} / 花出 ${s.money.spent}；${moneyMood}）`);
     const ls = loanSummary(this.state, now);
     if (ls.active.length > 0 || ls.creditFrozen) {
@@ -29230,7 +28778,7 @@ export class LifeWorld implements World {
     if (j.installed && j.moneyOn) {
       parts.push(`旅行那边记账着：这一趟花了 ${j.spent} 元、挣了 ${j.earned} 元，都从上面这本账里走。`);
     } else if (j.installed) {
-      parts.push('旅行那边没记账 —— 这一趟是他请客，不花你的钱。');
+      parts.push('旅行那边没记账 —— 这一趟由对方请客，不花你的钱。');
     }
     if (s.goals.length) {
       /* 目标进度只看自有资金，零花不算（单 17）。 */
@@ -29260,9 +28808,9 @@ export class LifeWorld implements World {
       parts.push(
         this.useSleepPrefix()
           ? `在睡【睡眠中 · 约 ${wakeHm} 醒】还有 ${s.asleep.hoursLeft} 小时（睡满的话醒来精力约 ${s.asleep.energyAtWake}）。`
-            + `除了「起来」（wake）什么也做不了。**他跟你说话不算叫醒**，起不起由你；暂不起来回消息时务必以「[💤 睡眠中 · 约 ${wakeHm} 醒] 」开头。`
+            + `除了「起来」（wake）什么也做不了。**对方跟你说话不算叫醒**，起不起由你；暂不起来回消息时务必以「[💤 睡眠中 · 约 ${wakeHm} 醒] 」开头。`
           : `正在睡，约 ${wakeHm} 会醒，还有 ${s.asleep.hoursLeft} 小时（睡满的话醒来精力约 ${s.asleep.energyAtWake}）。`
-            + '除了「起来」（wake）什么也做不了。**他跟你说话不算叫醒**，起不起由你；已关闭睡眠前缀，暂不起来回话时直接自然回复即可。',
+            + '除了「起来」（wake）什么也做不了。**对方跟你说话不算叫醒**，起不起由你；已关闭睡眠前缀，暂不起来回话时直接自然回复即可。',
       );
     } else if (s.activity) {
       const pct = Math.round(s.activity.progress * 100);
@@ -29335,7 +28883,7 @@ export class LifeWorld implements World {
       parts.push(`**欠着（到期没做）**：${s.overdue.map((x) => `${x.what}${x.to ? ` 对 ${x.to}` : ''}（${x.id}）`).join('；')}`);
     }
     if (s.visitedDays > 0) {
-      parts.push(`他这几天来过 ${s.visitedDays} 天`);
+      parts.push(`对方这几天来过 ${s.visitedDays} 天`);
     }
 
     /* 街名可能一条都没有（用户只填了城名）—— 那时候不说「城里有：」。 */
@@ -29480,7 +29028,7 @@ export class LifeWorld implements World {
     if (sched.minOwnCashForTravel > 0) {
       const ownCash = round2(this.state.money.ownCash ?? this.state.money.cash);
       const short = round2(Math.max(0, sched.minOwnCashForTravel - ownCash));
-      lines.push(`自有资金出游门槛 ${sched.minOwnCashForTravel} 元（她现在 ${ownCash} 元${short > 0 ? `，还差 ${short} 元，暂不出门）` : '）'}`);
+      lines.push(`自有资金出游门槛 ${sched.minOwnCashForTravel} 元（当前 ${ownCash} 元${short > 0 ? `，还差 ${short} 元，暂不出门` : ''}）`);
     }
     return `今日日程与近期计划：${lines.join('；')}`;
   }
@@ -30057,7 +29605,7 @@ export class LifeWorld implements World {
           const tripState = sent.travelTrip ?? null;
           remember(
             this.state,
-            `给${peerLabel || '街坊'}寄去了一条短讯：「${bodyText.slice(0, 40)}」${tripState ? `（行程卡 ${mailTravelPhaseLabel(tripState.phase)}）` : ''}。`,
+            `给一位街坊寄去了一条短讯${tripState ? `（行程卡 ${mailTravelPhaseLabel(tripState.phase)}）` : ''}。`,
             now,
           );
           this.saveDeliveredState();
@@ -32218,14 +31766,20 @@ export class LifeWorld implements World {
         const showLocal = whereText && j.installed && !j.clockStale && hm.tzOffsetMin !== 0;
         return showLocal ? `${base} · 当地 ${String(hm.hour).padStart(2, '0')}:${String(hm.minute).padStart(2, '0')}` : base;
       })(),
-      'life.town': this.town.streets.length
-        ? `${this.town.name} · ${this.town.streets.join(' / ')}`
-        : `${this.town.name}（街名待定）`,
+      'life.town': (() => {
+        const safeTown = sanitizePromptToken(this.town.name, 24) || '本城';
+        const safeStreets = this.town.streets.slice(0, 6).map((st) => sanitizePromptToken(st, 16)).filter(Boolean);
+        return safeStreets.length
+          ? `${safeTown} · ${safeStreets.join(' / ')}`
+          : `${safeTown}（街名待定）`;
+      })(),
       'life.street': (() => {
         if (!this.state.street) return '尚未选定居住街道。';
         const sp = findStreetProfile(this.town, this.state.street);
         const mod = formatStreetMods(sp?.mods);
-        return `你住在${this.state.street}。${sp?.desc ? sp.desc : ''}${mod ? `（${mod}）` : ''}`;
+        const safeStreet = sanitizePromptToken(this.state.street, 20) || '居住街道';
+        const builtinDesc = this.town.source === 'builtin' && sp?.desc ? sp.desc : '';
+        return `你住在${safeStreet}。${builtinDesc}${mod ? `（${mod}）` : ''}`;
       })(),
       'life.who': [
         (() => {
@@ -32374,8 +31928,8 @@ export class LifeWorld implements World {
         s.overdue.length ? `**到期没做的：${s.overdue.map((x) => x.what).join('；')}**` : '',
       ].filter(Boolean).join('　') || '（没有说好要做的事）',
       'life.visits': s.visitedDays > 0
-        ? `最近 7 天，他来过 ${s.visitedDays} 天。`
-        : '最近 7 天他没来过。',
+        ? `最近 7 天，对方来过 ${s.visitedDays} 天。`
+        : '最近 7 天对方没来过。',
       'life.tellable': s.unsaid.length
         ? s.unsaid.map((t) => `- ${t.text}`).join('\n')
         : '（这会儿没有攒着想说的）',
@@ -32393,7 +31947,9 @@ export class LifeWorld implements World {
       'life.bulletin': (() => {
         const parts: string[] = [];
         if (strictHomeNow && this.state.customBlueprints?.length) parts.push(blueprintHint(this.state));
-        if (this.townBulletin.length) parts.push(this.townBulletin.slice(0, 3).join('；'));
+        if (this.townBulletin.length) {
+          parts.push(`本城有 ${this.townBulletin.length} 条新公告（可通过城镇与市场工具查看）`);
+        }
         if (this.isHubMode()) {
           const counts = this.marketDiscoveryCounts(now);
           parts.push(counts.stallCount > 0 || counts.shopCount > 0
@@ -32454,7 +32010,7 @@ export class LifeWorld implements World {
       : {
         label: '过日子',
         state: 'error',
-        hint: `已经 ${fmtSpan(idleMs)}没有推进了 —— 她没在过日子，五条也不会再掉。`
+        hint: `已经 ${fmtSpan(idleMs)}没有推进了 —— 桌宠没在过日子，五条也不会再掉。`
           + '先看 Coopani 是不是被系统挂起了；还红就重启一次',
       };
 
@@ -32485,7 +32041,7 @@ export class LifeWorld implements World {
           ? {
             label: '本城',
             state: 'error',
-            hint: `${this.town.problem || '配了地址但读不到'}。城名暂时用内置的，不影响她过日子。`
+            hint: `${this.town.problem || '配了地址但读不到'}。城名暂时用内置的，不影响桌宠过日子。`
               + '会自己重试；一直红就检查设置里那个网址拼对了没有',
           }
           : this.town.source === 'own'
@@ -32496,12 +32052,12 @@ export class LifeWorld implements World {
     const j = readJourney(this.opts.dataDir, now);
     const staleLimitSec = 600;
     const travel: WorldLamp = !j.installed
-      ? { label: '旅行', state: 'offline', hint: '没装「大肥鱼环游世界」。不知道她在哪座城，但日子照过 —— **不用管**' }
+      ? { label: '旅行', state: 'offline', hint: '没装「大肥鱼环游世界」。不知道桌宠在哪座城，但日子照过 —— **不用管**' }
       : j.staleSec > staleLimitSec
         ? {
           label: '旅行',
           state: 'error',
-          hint: `旅行那边 ${Math.round(j.staleSec / 60)} 分钟没更新了，她可能已经不在你以为的那座城。`
+          hint: `旅行那边 ${Math.round(j.staleSec / 60)} 分钟没更新了，桌宠可能已经不在你以为的那座城。`
             + '多半是那边停了或卡住，去它的面板看一眼',
         }
         : {
@@ -32586,7 +32142,7 @@ export class LifeWorld implements World {
       promptDocs: [{
         key: `worlds.${LIFE_ID}.envPrompt`,
         title: '模拟鱼生提示词',
-        description: '她怎么用这套东西：看自己、做事、给自己立规矩。',
+        description: '桌宠怎么用这套东西：看自己、做事、给自己立规矩。',
         path: ENV_PROMPT_FILE,
         role: 'envPrompt',
         vars: [
@@ -32604,7 +32160,7 @@ export class LifeWorld implements World {
           { name: 'life.has', description: '常态 / 在留意 / 想要各几件。' },
           { name: 'life.pending', description: '悬着的事与卡点。' },
           { name: 'life.pledge', description: '说好了还没做的；到期没做的单独标出来。' },
-          { name: 'life.visits', description: '最近 7 天他来过几天。' },
+          { name: 'life.visits', description: '最近 7 天对方来过几天。' },
           { name: 'life.tellable', description: '还没说出去的生活片段。' },
           { name: 'life.diary', description: '今天生活日记写了没（与旅行扩展分流）。' },
           { name: 'life.library', description: '形象衣柜素材库与留影策略摘要。' },
@@ -32669,7 +32225,6 @@ export class LifeWorld implements World {
               this.lastHumanSessionMs = 0;
               this.lastHumanAvoidanceMs = 0;
               this.lastCuriosityEventMs = 0;
-              this.pendingSessionNotice = undefined;
               this.curiosityIdleTurnActive = false;
               this.curiosityIdleTurnStartedMs = 0;
               this.state = freshState(now);
@@ -33671,7 +33226,7 @@ export class LifeWorld implements World {
           invalidWarnings: cat.warnings,
           notebook: cat.recipes.filter((r) => r.modId === PERSONAL_NOTEBOOK_MOD_ID),
           blueprints: blueprintPanel(this.state),
-          workshopDir: join(this.opts.dataDir, 'mods'),
+          workshopDir: modsRootDir(this.opts.dataDir),
           catalogUrl: String(this.cfg.workshopCatalogUrl || '').trim(),
         };
       };
@@ -33696,7 +33251,7 @@ export class LifeWorld implements World {
         outfitSlots: OUTFIT_SLOT_LABEL,
         dir: this.library.rootDir,
         photoDir: this.photoBook.rootDir,
-        workshopDir: join(this.opts.dataDir, 'mods'),
+        workshopDir: modsRootDir(this.opts.dataDir),
         imageConfig: this.imagePanelConfig(),
         photos: this.albumSnapshot({ includeDataUrl: false }),
         modules: this.modulesSnapshot(now),
@@ -34014,7 +33569,7 @@ export class LifeWorld implements World {
         };
       }
       if (method === 'openModsDir') {
-        const modsDir = join(this.opts.dataDir, 'mods');
+        const modsDir = modsRootDir(this.opts.dataDir);
         mkdirSync(modsDir, { recursive: true });
         let opened = false;
         const noSpawn = process.env.LIFE_NO_OPEN_DIR === '1' || Boolean(process.env.NODE_TEST_CONTEXT);
@@ -34026,6 +33581,7 @@ export class LifeWorld implements World {
                 ? 'open'
                 : 'xdg-open';
             const child = spawn(cmd, [modsDir], { detached: true, stdio: 'ignore', shell: false });
+            child.on('error', () => {});
             child.unref();
             opened = true;
           } catch {
@@ -35058,7 +34614,7 @@ export class LifeWorld implements World {
           this.recordEstateCompletion(now);
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
-          await this.push('life.farm', `他刚刚在面板上帮你播下了「${r.plot?.name}」（种子 ¥${r.paid}）。`, 'debounce');
+          await this.push('life.farm', `对方刚刚在面板上帮你播下了「${r.plot?.name}」（种子 ¥${r.paid}）。`, 'debounce');
           return { ok: true, message: `已种下「${r.plot?.name}」（-¥${r.paid}）`, ...marketPayload() };
         }
         if (method === 'water') {
@@ -35113,11 +34669,11 @@ export class LifeWorld implements World {
           if (r.totalQty === 0) {
             const names = r.harvested.map((h) => h.name.replace(/^已清理枯萎的/, '')).join('、');
             const msg = `已清理枯萎的${names}，空出地块可重新播种`;
-            await this.push('life.farm', `他刚刚在面板上帮你清理了枯萎的${names}，空出地块可重新播种。`, 'debounce');
+            await this.push('life.farm', `对方刚刚在面板上帮你清理了枯萎的${names}，空出地块可重新播种。`, 'debounce');
             return { ok: true, message: `${msg} ✓`, ...marketPayload() };
           }
           const gotTxt = formatHarvestItemsWithQuality(r.harvested);
-          await this.push('life.farm', `他刚刚在面板上帮你收成了 ${gotTxt}，已存入储物篮。`, 'debounce');
+          await this.push('life.farm', `对方刚刚在面板上帮你收成了 ${gotTxt}，已存入储物篮。`, 'debounce');
           return { ok: true, message: `已收成 ${gotTxt} 入储物篮 ✓`, ...marketPayload() };
         }
         if (method === 'rentFarm') {
@@ -35140,7 +34696,7 @@ export class LifeWorld implements World {
           });
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
-          await this.push('life.farm', `他刚刚在面板上替你签下 ${LEASE_PLOT_COUNT} 槽城郊菜地（签约费 ¥${r.paid}）。`, 'debounce');
+          await this.push('life.farm', `对方刚刚在面板上替你签下 ${LEASE_PLOT_COUNT} 槽城郊菜地（签约费 ¥${r.paid}）。`, 'debounce');
           return { ok: true, message: `已签约城郊菜地（+${LEASE_PLOT_COUNT}块地，-¥${r.paid}）`, ...marketPayload() };
         }
         if (method === 'unrentFarm') {
@@ -35206,7 +34762,7 @@ export class LifeWorld implements World {
           });
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
-          await this.push('life.farm', `他刚刚在面板上帮你放养了「${r.pen?.name}」（-¥${r.paid}）。`, 'debounce');
+          await this.push('life.farm', `对方刚刚在面板上帮你放养了「${r.pen?.name}」（-¥${r.paid}）。`, 'debounce');
           return { ok: true, message: `已放养「${r.pen?.name}」（-¥${r.paid}）`, ...marketPayload() };
         }
         if (method === 'ranchFeed') {
@@ -35276,7 +34832,7 @@ export class LifeWorld implements World {
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
           const gotTxt = formatHarvestItemsWithQuality(r.collected);
-          await this.push('life.farm', `他刚刚在面板上帮你收好了 ${gotTxt}，放进储物篮。`, 'debounce');
+          await this.push('life.farm', `对方刚刚在面板上帮你收好了 ${gotTxt}，放进储物篮。`, 'debounce');
           return { ok: true, message: `已收集 ${gotTxt} ✓`, ...marketPayload() };
         }
         if (method === 'ranchHarvest') {
@@ -35293,7 +34849,7 @@ export class LifeWorld implements World {
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
           const gotTxt = formatHarvestItemsWithQuality(r.harvested);
-          await this.push('life.farm', `他刚刚在面板上帮你收获了 ${gotTxt}，存入储物篮。`, 'debounce');
+          await this.push('life.farm', `对方刚刚在面板上帮你收获了 ${gotTxt}，存入储物篮。`, 'debounce');
           return { ok: true, message: `已收获 ${gotTxt} ✓${note}`, ...marketPayload() };
         }
         if (method === 'toggleKeepPen') {
@@ -35324,7 +34880,7 @@ export class LifeWorld implements World {
           });
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
-          await this.push('life.farm', `他刚刚在面板上签下了城郊农牧场（+${RANCH_LEASE_SLOTS.chicken}禽/+${RANCH_LEASE_SLOTS.cow}畜/+${RANCH_LEASE_SLOTS.fish}鱼，签约费 ¥${r.paid}）。`, 'debounce');
+          await this.push('life.farm', `对方刚刚在面板上签下了城郊农牧场（+${RANCH_LEASE_SLOTS.chicken}禽/+${RANCH_LEASE_SLOTS.cow}畜/+${RANCH_LEASE_SLOTS.fish}鱼，签约费 ¥${r.paid}）。`, 'debounce');
           return { ok: true, message: `已签约城郊农牧场（-¥${r.paid}）`, ...marketPayload() };
         }
         if (method === 'unrentRanch') {
@@ -35383,7 +34939,7 @@ export class LifeWorld implements World {
           const prefArg = typeof raw?.preferNeighbor === 'boolean' ? raw.preferNeighbor : undefined;
           const r = await this.runHireAction(String(raw?.mode ?? 'care'), prefArg, now, generation, { byUser: true, ledgerPrefix: 'panel-hire' });
           if (!r.ok) return { ok: false, reason: r.message || '雇用没成功。', ...marketPayload() };
-          await this.push('life.farm', `他在面板上雇了「${HELPER_PLANS[r.mode === 'off' ? 'care' : r.mode].label}」帮忙照看农牧场（${this.state.farmHelper.preferNeighbor ? '优先找街坊真鱼代管' : '自动照料'}）。`, 'debounce');
+          await this.push('life.farm', `对方在面板上雇了「${HELPER_PLANS[r.mode === 'off' ? 'care' : r.mode].label}」帮忙照看农牧场（${this.state.farmHelper.preferNeighbor ? '优先找街坊真鱼代管' : '自动照料'}）。`, 'debounce');
           return { ok: true, message: r.message, ...marketPayload() };
         }
         if (method === 'postErrand') {
@@ -35391,7 +34947,7 @@ export class LifeWorld implements World {
           const mode: Exclude<HelperMode, 'off'> = String(raw?.mode ?? '').trim() === 'full' ? 'full' : 'care';
           const er = await this.postNeighborFarmErrand(now, mode, generation);
           if (!er.ok) return { ok: false, reason: er.reason || '没挂上邻里代管单。', ...marketPayload() };
-          await this.push('life.farm', `他在面板上替你发了一条鱼市街邻里农牧代管委托（${er.itemLabel}，预扣 ¥${er.wage}）。`, 'debounce');
+          await this.push('life.farm', `对方在面板上替你发了一条鱼市街邻里农牧代管委托（${er.itemLabel}，预扣 ¥${er.wage}）。`, 'debounce');
           return { ok: true, message: `已挂出「${er.itemLabel}」（-¥${er.wage} 托管，等街坊接单）`, ...marketPayload() };
         }
         if (method === 'setHelperPref') {
@@ -35411,7 +34967,7 @@ export class LifeWorld implements World {
           if (!r.ok) return { ok: false, reason: r.reason || '眼下没雇帮手。', ...marketPayload() };
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
-          await this.push('life.farm', '他刚刚在面板上停雇了农牧帮手。', 'debounce');
+          await this.push('life.farm', '对方刚刚在面板上停雇了农牧帮手。', 'debounce');
           return { ok: true, message: '已辞退农牧帮手', ...marketPayload() };
         }
         if (method === 'treatAnimal') {
@@ -35444,7 +35000,7 @@ export class LifeWorld implements World {
           }
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
-          await this.push('life.farm', `他刚刚替「${r.pen?.name}」看过温和轻诊${r.paid > 0 ? `（-¥${r.paid}）` : '（免费药草）'}，并获得了 7 天免疫保护。`, 'debounce');
+          await this.push('life.farm', `对方刚刚替「${r.pen?.name}」看过温和轻诊${r.paid > 0 ? `（-¥${r.paid}）` : '（免费药草）'}，并获得了 7 天免疫保护。`, 'debounce');
           return { ok: true, message: `已诊治「${r.pen?.name}」，7 天免疫 ✓`, ...marketPayload() };
         }
         if (method === 'sellNpc') {
@@ -35860,12 +35416,12 @@ export class LifeWorld implements World {
       this.emitLifeBroadcast(now);
       await this.push(
         'life.gift_cash',
-        `他刚刚发给你一笔 ${res.amount} 元零花钱${res.note ? `，附言：「${res.note}」` : ''}。这笔进了零花钱账户，当前${formatWalletBrief(this.state.money)}。怎么花全凭你自己的主意，但零花严禁用来换家。`,
+        `对方刚刚发给你一笔 ${res.amount} 元零花钱${res.note ? `，附言：「${res.note}」` : ''}。这笔进了零花钱账户，当前${formatWalletBrief(this.state.money)}。怎么花全凭你自己的主意，但零花严禁用来换家。`,
         'flush',
       );
       return {
         ok: true,
-        message: `已转入 ¥${res.amount}${res.note ? `（「${res.note}」）` : ''}，怎么花由她自己决定 ✓`,
+        message: `已转入 ¥${res.amount}${res.note ? `（「${res.note}」）` : ''}，怎么花由桌宠自己决定 ✓`,
         ...this.panelSnapshot(now),
       };
     }
@@ -35884,17 +35440,17 @@ export class LifeWorld implements World {
       await this.push(
         'life.care',
         cr.recoveredNow
-          ? `他刚刚在面板上给你「${cr.item.label}」，烧退身轻这会儿已经好透了，可以安心歇息再恢复日常。`
-          : `他刚刚在面板上给你「${cr.item.label}」，恢复提前了 ${cr.item.hoursCut} 小时（还需静养约 ${cr.hoursLeftAfter} 小时）。好好歇着别硬撑。`,
+          ? `对方刚刚在面板上给你「${cr.item.label}」，烧退身轻这会儿已经好透了，可以安心歇息再恢复日常。`
+          : `对方刚刚在面板上给你「${cr.item.label}」，恢复提前了 ${cr.item.hoursCut} 小时（还需静养约 ${cr.hoursLeftAfter} 小时）。好好歇着别硬撑。`,
         'flush',
       );
       if (cr.recoveredNow) {
-        await this.push('life.recovered', '多亏他的每日照料，刚刚病愈恢复了。', 'debounce');
+        await this.push('life.recovered', '多亏对方的每日照料，刚刚病愈恢复了。', 'debounce');
       }
       return {
         ok: true,
         message: cr.recoveredNow
-          ? `${cr.item.label}已送达，她已经好透痊愈了 ✓`
+          ? `${cr.item.label}已送达，已经好透痊愈了 ✓`
           : `${cr.item.label}已送达，病程缩短 ${cr.item.hoursCut}h（还剩约 ${cr.hoursLeftAfter}h）✓`,
         ...this.panelSnapshot(now),
       };
@@ -35910,7 +35466,7 @@ export class LifeWorld implements World {
       if (mr.ok) {
         await this.push(
           'life.moved',
-          `他刚刚在面板上替你迁居到了「${mr.townName}」（落脚${mr.street}，免押金）。${'shopNote' in mr && mr.shopNote ? mr.shopNote : ''}`,
+          `对方刚刚在面板上替你迁居到了「${mr.townName}」（落脚${mr.street}，免押金）。${'shopNote' in mr && mr.shopNote ? mr.shopNote : ''}`,
           'flush',
         );
       }
@@ -35940,7 +35496,7 @@ export class LifeWorld implements World {
           const modTxt = formatStreetMods(sp?.mods);
           await this.push(
             'life.moved',
-            `他刚刚在面板上替你搬到了本城的${sr.to}（${sr.from ? `从${sr.from}搬来` : '定居于此'}${modTxt ? `；街道效果：${modTxt}` : ''}）。`,
+            `对方刚刚在面板上替你搬到了本城的${sr.to}（${sr.from ? `从${sr.from}搬来` : '定居于此'}${modTxt ? `；街道效果：${modTxt}` : ''}）。`,
             'flush',
           );
         }
@@ -35975,7 +35531,7 @@ export class LifeWorld implements World {
         this.emitLifeBroadcast(now);
         await this.push(
           'life.moved',
-          `他刚刚在面板上替你搬了家：${HOME_TIER_LABEL[r.from]} → ${HOME_TIER_LABEL[r.to]}（押金 ${r.deposit} 元，现在每月 ${this.state.home.monthly} 元，手上还剩 ${r.cash} 元）。`,
+          `对方刚刚在面板上替你搬了家：${HOME_TIER_LABEL[r.from]} → ${HOME_TIER_LABEL[r.to]}（押金 ${r.deposit} 元，现在每月 ${this.state.home.monthly} 元，手上还剩 ${r.cash} 元）。`,
           'flush',
         );
       }
@@ -36733,7 +36289,7 @@ export class LifeWorld implements World {
             `版本 ${VERSION}`,
             `城：${this.town.name}（${this.townSourceLabel()}）`,
             `住：${HOME_TIER_LABEL[this.state.home.tier]} · ${this.state.home.tenure === 'own' ? '买下的' : '租的'} · 每月 ${this.state.home.monthly} 元`,
-            `她那边：${DAYPART_LABEL[hm.dayPart]} ${localClock}`,
+            `当地时刻：${DAYPART_LABEL[hm.dayPart]} ${localClock}`,
             `旅行扩展：${j.installed ? j.phase || '已装' : '没装'}`,
             `五条：${(Object.keys(VITAL_LABEL) as VitalKey[]).map((k) => `${VITAL_LABEL[k]} ${Math.round(s.vitals[k])}`).join(' ')}`,
             `局面：悬着 ${s.pending.length} 件 · 说好了 ${s.pledges.length} 件 · 欠着 ${s.overdue.length} 件`,

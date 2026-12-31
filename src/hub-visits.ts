@@ -712,7 +712,7 @@ export async function receiveHubVisitGift(
   });
   state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
   if (giftName) {
-    remember(state, `收到${opts.visitorName || '同城街坊'}串门带来的${giftName}×${giftQty}，已单独收好（不可转卖）。`, now);
+    remember(state, `收到一位同城街坊串门带来的伴手礼×${giftQty}，已单独收好（不可转卖）。`, now);
   }
   if (!pending.includes(visitId)) pending.push(visitId);
 
@@ -721,7 +721,16 @@ export async function receiveHubVisitGift(
     return { visitId, received: false, ack: false, reason: '落盘失败，已回滚库存/五维/去重/提醒' };
   }
   if (opts.onReminder) {
-    opts.onReminder(`${opts.visitorName || '同城街坊'}来串门了${giftName ? `，留下${giftName}×${giftQty}` : ''}。`);
+    const cleanText = (v: unknown): string => String(v ?? '')
+      .replace(/\r\n?/g, ' ')
+      .replace(/[\x00-\x1f\x7f]/g, '')
+      .replace(/<<</g, '＜＜＜')
+      .replace(/>>>/g, '＞＞＞')
+      .trim()
+      .slice(0, 60);
+    const safeVisitor = cleanText(opts.visitorName) || '同城街坊';
+    const safeGift = cleanText(giftName);
+    opts.onReminder(`${safeVisitor}来串门了${safeGift ? `，留下${safeGift}×${giftQty}` : ''}。`);
   }
 
   // 5. 落盘成功后才 claim；claim 成功把 pendingClaim 移入 claimedIds 并落盘。

@@ -586,7 +586,7 @@ export class LifePromptModuleService {
     return {
       pending: true,
       revision: lifeModuleRevision(nextDoc),
-      message: '已暂存生活生图模块草稿，等待主人在面板确认',
+      message: '已暂存生活生图模块草稿，等待用户在面板确认',
     };
   }
 

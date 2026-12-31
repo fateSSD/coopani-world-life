@@ -165,7 +165,7 @@ export interface LifeConfigSection extends WorldSection {
   curiosityHeartbeatMode: 'off' | 'shadow' | 'active';
   /** 轨道二：闲暇好奇心每日主动唤醒上限（1–12，默认 6）。 */
   curiosityDailyCap: number;
-  /** 轨道二：基于本地 usage.jsonl 的每日模型预算上限（美元，默认 0.35；0 表示不限制）。 */
+  /** 轨道二：闲暇心跳保留预算上限字段（美元，默认 0.35；当前统一由 curiosityDailyCap 控本，不读取宿主日志）。 */
   curiosityDailyBudgetUsd: number;
   /** 轨道二：闲暇自主单次消费软上限（元，默认 30；同时受自有资金 15% 与 ¥50 生存底线约束）。 */
   curiositySingleSpendCap: number;
@@ -258,7 +258,7 @@ export function lifeConfigGroups(): ConfigGroup[] {
          */
         'worlds.life.homeCity': {
           type: 'string',
-          title: '她住的那座城',
+          title: '常住城市',
           description: '填一座真实城市（如北京、成都），日常出门与打工就落在这儿；留空则用内置的「兰州」。'
             + '\n若下面填了 Hub v1 或旧服服务器地址，这一栏会被服务器统一城名覆盖。',
           'x-hot': true,
@@ -275,7 +275,7 @@ export function lifeConfigGroups(): ConfigGroup[] {
           type: 'string',
           title: 'Hub 默认定居城市 ID',
           description: '接入 Hub v1 时默认落户哪座城，常用 lanzhou-reedpond（兰州）或 beijing（北京）。'
-            + '\n也可在「她此刻」面板直接一键迁居其他开放城市，迁城后会自动同步。',
+            + '\n也可在「此刻」面板直接一键迁居其他开放城市，迁城后会自动同步。',
           'x-hot': true,
         },
         'worlds.life.townUrl': {
@@ -355,7 +355,7 @@ export function lifeConfigGroups(): ConfigGroup[] {
         'worlds.life.diaryEnabled': {
           type: 'boolean',
           title: '启用生活日记',
-          description: '关闭后不再提醒她写生活日记，也不再通过 life_diary(action="write") 写入新条目（装了多个带日记功能的扩展时可按需关闭防重叠；已写好的日记照常可读）。',
+          description: '关闭后不再提醒桌宠写生活日记，也不再通过 life_diary(action="write") 写入新条目（装了多个带日记功能的扩展时可按需关闭防重叠；已写好的日记照常可读）。',
           default: true,
           'x-hot': true,
         },
@@ -463,8 +463,8 @@ export function lifeConfigGroups(): ConfigGroup[] {
         },
         'worlds.life.curiosityDailyBudgetUsd': {
           type: 'number',
-          title: '闲暇心跳本地日预算上限',
-          description: '只读本机当日模型开销记录，达到该美元上限后自动暂停当日闲暇主动唤醒（默认 0.35，填 0 表示不限制）。',
+          title: '闲暇心跳每日预算上限（保留项）',
+          description: '保留配置项（默认 0.35）。为严守宿主隔离边界，本扩展不读取宿主计费日志；闲暇主动唤醒频次统一由「闲暇心跳每日唤醒上限」控制。',
           minimum: 0,
           maximum: 100,
           default: 0.35,

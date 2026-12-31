@@ -801,7 +801,7 @@ export function applyScheduleIntent(
   const sched = state.schedule ?? (state.schedule = emptySchedule());
   const fail = (text: string): ScheduleIntentResult => ({ ok: false, text: `日程未受理。${text}` });
   if (args.minOwnCashForTravel !== undefined || args.travelGate !== undefined || args.minOwnCash !== undefined) {
-    return fail('出游资金门槛只有主人能在面板里改。');
+    return fail('出游资金门槛只有用户能在面板里改。');
   }
   // 兼容旧版 drop:true + id；混有新增字段时只给写法，绝不误删。
   const legacyDrop = args.action === undefined && args.drop === true && Object.keys(args).every((k) => ['topic', 'drop', 'id'].includes(k));
