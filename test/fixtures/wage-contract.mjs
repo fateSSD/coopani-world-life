@@ -86,13 +86,44 @@ export function applyPaidLeaveCopy(text, revert = false) {
   return text.replace(eFrom, eTo);
 }
 
+export function applyGuide3181Copy(text, revert = false) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const oldDesc = JSON.stringify('看此刻五条需求、不适状态、心情与手头留意事项；说「我今天」前先查。');
+  const newDesc = JSON.stringify('看此刻五条需求、不适状态、心情与手头留意事项；说「我今天」前先查。传guide查攻略(toc/章/词)。');
+  const oldProps = [
+    '        "additionalProperties": false,',
+    '        "properties": {}',
+  ].join(eol);
+  const newProps = [
+    '        "additionalProperties": false,',
+    '        "properties": {',
+    '          "guide": {',
+    '            "type": "string",',
+    '            "description": "toc/章号/词"',
+    '          }',
+    '        }',
+  ].join(eol);
+  const dFrom = revert ? newDesc : oldDesc;
+  const dTo = revert ? oldDesc : newDesc;
+  assert.equal(text.split(dFrom).length, 2);
+  text = text.replace(dFrom, dTo);
+  const pFrom = revert ? newProps : oldProps;
+  const pTo = revert ? oldProps : newProps;
+  assert.equal(text.split(pFrom).length, 2);
+  return text.replace(pFrom, pTo);
+}
+
 export function assertWageSnapshot(file, bytes) {
   if (file !== 'describe.json') return assertScheduleSnapshot(file, bytes);
   const crlf = bytes.includes(13);
   assert.equal(createHash('sha256').update(bytes).digest('hex'), crlf
+    ? '7812d5878bde7c96d63ffb8bbb83809f23efbcfdb759dd87634fac1e32cb0e95'
+    : '8142679087e9aa01cb4747e0917bae448a246aee5b01063a28ab4b5746c8f353');
+  const prev3180 = Buffer.from(applyGuide3181Copy(bytes.toString('utf8'), true));
+  assert.equal(createHash('sha256').update(prev3180).digest('hex'), crlf
     ? 'f36a53d9bca6cfdaa1b170155711baa5402ff38d3f4847c5acf7845074a4f4a5'
     : '2665272dadf5f18b99443ac5d09637789edbf1b33e477fb76fa1d9f4ec610089');
-  const prev3174 = Buffer.from(applyPaidLeaveCopy(bytes.toString('utf8'), true));
+  const prev3174 = Buffer.from(applyPaidLeaveCopy(prev3180.toString('utf8'), true));
   assert.equal(createHash('sha256').update(prev3174).digest('hex'), crlf
     ? '0c418db06d2980a5c719a54f6c8abf2fe4753d7ecb67dfbe11bb48ed232f31b1'
     : '4117b1973e297a8e44e38495580323cbf1e7c959ec035ad4f614bf0cdc149c95');

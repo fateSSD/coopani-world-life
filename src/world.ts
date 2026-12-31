@@ -40,6 +40,12 @@ import {
   type LifeModuleSceneContext, type PromptModuleDocument,
 } from './prompt-modules.ts';
 import { buildUiSnapshotV2, cabinetGainText, type UiSnapshotV2 } from './ui-v2.ts';
+import {
+  formatFishGuideQuery,
+  getHumanGuideChapter,
+  getHumanGuidePayload,
+  getHumanGuideToc,
+} from './guide-data.ts';
 import { buildFestivalBanner, getUpcomingFestivals, resolveActiveFestivals } from './festivals.ts';
 import {
   FESTIVAL_RECIPES, FESTIVAL_DISH_COUNT, FESTIVAL_MENU_PREVIEW_LIMIT, buildFestivalPanelData, buildFestivalBrowseText,
@@ -17255,10 +17261,20 @@ export class LifeWorld implements World {
   private toolStatus(): ToolDef {
     return {
       name: 'life_status',
-      description: '看此刻五条需求、不适状态、心情与手头留意事项；说「我今天」前先查。',
-      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      description: '看此刻五条需求、不适状态、心情与手头留意事项；说「我今天」前先查。传guide查攻略(toc/章/词)。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          guide: { type: 'string', description: 'toc/章号/词' },
+        },
+      },
       tags: ['read', 'snapshot'],
-      handler: async () => {
+      handler: async (args?: { guide?: string }) => {
+        const guideQuery = typeof args?.guide === 'string' ? args.guide.trim() : '';
+        if (guideQuery) {
+          return { text: formatFishGuideQuery(guideQuery) };
+        }
         const now = this.now();
         await this.settleBeforeTool(now, { skipShopSync: true });
         /* 关 DLC 等切换产生的 pendingSyncStatus：life_status 读完立即落 Hub（只读 life_stall 仍严格留给 tick，不在读路径消费）。 */
@@ -31399,7 +31415,7 @@ export class LifeWorld implements World {
     if (this.state.lastFeatureGuideVer === VERSION || this.lastFeatureGuidePushedVer === VERSION) return;
     const host = this.host;
     if (!host || typeof host.pushDeferred !== 'function') return;
-    const guideText = '【模拟鱼生上新速览】居家岗完班直发鲸（进阶封顶100鲸），月享8天带薪假（life_work action=leave）。合租仍限原双方，拍赠礼照不会送出实物。换装间留影，工坊存自创图纸与私房膳谱（life_cook），周期奖按自然日；另有迁居（life_move）与聚会（life_social）。';
+    const guideText = '【模拟鱼生上新】居家岗直发鲸（进阶顶100鲸），月享8天带薪假（life_work leave）。合租仍限原双方，拍赠礼照不会送出实物。换装间留影，工坊存图纸与私房膳谱（life_cook），迁居（life_move）与聚会（life_social）。全攻略调life_status(guide="toc")。';
     const generation = this.stateGeneration;
     this.lastFeatureGuidePushedVer = VERSION;
     try {
@@ -32537,6 +32553,16 @@ export class LifeWorld implements World {
   }
 
   private async panelInvokeCore(panel: string, method: string, args?: unknown): Promise<unknown> {
+    if (method === 'guide') {
+      const raw = (Array.isArray(args) ? args[0] : args) as { action?: unknown; id?: unknown } | undefined;
+      const action = typeof raw?.action === 'string' ? raw.action.trim().toLowerCase() : 'full';
+      if (action === 'toc') return getHumanGuideToc();
+      if (action === 'chapter') {
+        const id = typeof raw?.id === 'string' || typeof raw?.id === 'number' ? String(raw.id) : '';
+        return getHumanGuideChapter(id);
+      }
+      return getHumanGuidePayload();
+    }
     if (panel==='now' && method==='heritageHistory') return this.olderHeritage(args);
     const now = this.now();
     const j = readJourney(this.opts.dataDir, now);

@@ -92,11 +92,11 @@ test('DLC3-1 关闭态 20/23/26 与 ENV_PROMPT 零字节回退；开启态 21/24
     };
     assert.deepEqual(Object.values(closed).map((t) => t.length), [20, 23, 26]);
     for (const tools of Object.values(closed)) assert.equal(tools.some((t) => t.name === 'life_school'), false, '关闭 DLC3 时不得暴露 life_school');
-    // 单 290 月度 8 天带薪假：life_work 追加 leave（+22 chars）后关闭态实测基线
-    assert.deepEqual(Object.values(closed).map((t) => payloadOf(t).length), [18_532, 19_583, 21_476]);
+    // 单 295 双侧全攻略：life_status 追加可选 guide 参数（+69 chars）后关闭态实测基线
+    assert.deepEqual(Object.values(closed).map((t) => payloadOf(t).length), [18_601, 19_652, 21_545]);
     // 参数说明并入两个工具的主说明，字符数不增，非 ASCII 字符减少。还原原版仍需命中原值。
-    assert.deepEqual(Object.values(closed).map((t) => estTokens(payloadOf(wageTools(t, true)))), [5918, 6279, 6895]);
-    assert.deepEqual(Object.values(closed).map((t) => estTokens(payloadOf(t))), [5905, 6271, 6886]);
+    assert.deepEqual(Object.values(closed).map((t) => estTokens(payloadOf(wageTools(t, true)))), [5942, 6303, 6918]);
+    assert.deepEqual(Object.values(closed).map((t) => estTokens(payloadOf(t))), [5929, 6295, 6910]);
     assert.equal(LIFE_DEFAULTS().dlcCareerAcademyEnabled, false, '默认必须关闭');
 
     const open = {
@@ -106,7 +106,7 @@ test('DLC3-1 关闭态 20/23/26 与 ENV_PROMPT 零字节回退；开启态 21/24
     };
     // 阶段 2 追加 life_career 且单 290 扩展 life_work(leave) 后：开启态 22 / 25 / 28
     assert.deepEqual(Object.values(open).map((t) => t.length), [22, 25, 28]);
-    assert.deepEqual(Object.values(open).map((t) => payloadOf(t).length), [20_204, 21_255, 23_148]);
+    assert.deepEqual(Object.values(open).map((t) => payloadOf(t).length), [20_273, 21_324, 23_217]);
     const single = payloadOf([open.all.at(-2)]);
     assert.equal(single.length, 721, `life_school 净荷 chars ${single.length}`);
     assert.equal(estTokens(single), 230);

@@ -2,11 +2,16 @@
   "tools": [
     {
       "name": "life_status",
-      "description": "看此刻五条需求、不适状态、心情与手头留意事项；说「我今天」前先查。",
+      "description": "看此刻五条需求、不适状态、心情与手头留意事项；说「我今天」前先查。传guide查攻略(toc/章/词)。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {}
+        "properties": {
+          "guide": {
+            "type": "string",
+            "description": "toc/章号/词"
+          }
+        }
       },
       "tags": [
         "read",

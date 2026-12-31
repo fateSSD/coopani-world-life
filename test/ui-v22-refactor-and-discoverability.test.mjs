@@ -391,8 +391,10 @@ test('UI-V2.2 5) 双侧可发现性：✨新玩法、下一站岁时、空态聚
     guideBtn.click();
     assert.equal(findOne(guideBtn, (n) => n.attrs?.['data-unread'] === '1'), null, '点开后消除红点');
     const gModal = findOne(nowRoot, (n) => n.attrs?.['data-feature-guide-modal'] === '1');
-    assert.ok(gModal && findAll(gModal, (n) => n.attrs?.['data-guide-jump']).length === 9);
+    assert.ok(gModal && findAll(gModal, (n) => n.attrs?.['data-guide-jump']).length === 11);
     assert.doesNotMatch(gModal.textContent, /职业学院/);
+    assert.match(gModal.textContent, /月度 8 天带薪休假/);
+    assert.match(gModal.textContent, /全玩法攻略抽屉/);
     assert.match(gModal.textContent, /扩展 → 创意工坊 → 自创图纸/);
     assert.ok(findOne(gModal, n => n.attrs?.['data-guide-jump'] === 'extensions:library_rules'));
     assert.match(gModal.textContent, /对桌宠说/);
