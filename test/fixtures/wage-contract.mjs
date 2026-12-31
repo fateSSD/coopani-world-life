@@ -113,13 +113,42 @@ export function applyGuide3181Copy(text, revert = false) {
   return text.replace(pFrom, pTo);
 }
 
+export function applyPartyPhoto3181Copy(text, revert = false) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const oldAction = JSON.stringify('mail:inbox/residents/contacts/read/send/relation;party:host/pool/join/status只核对/settle/cancel未到期空桌/withdraw只撤本人待核未成交单');
+  const newAction = JSON.stringify('mail:inbox/residents/contacts/read/send/relation;party:host/pool/join/status只核对/settle/cancel未到期空桌/withdraw只撤本人待核未成交单/photo');
+  const oldSubj = [
+    '              "farm",',
+    '              "hobby"',
+    '            ],',
+  ].join(eol);
+  const newSubj = [
+    '              "farm",',
+    '              "hobby",',
+    '              "party"',
+    '            ],',
+  ].join(eol);
+  const aFrom = revert ? newAction : oldAction;
+  const aTo = revert ? oldAction : newAction;
+  assert.equal(text.split(aFrom).length, 2);
+  text = text.replace(aFrom, aTo);
+  const sFrom = revert ? newSubj : oldSubj;
+  const sTo = revert ? oldSubj : newSubj;
+  assert.equal(text.split(sFrom).length, 2);
+  return text.replace(sFrom, sTo);
+}
+
 export function assertWageSnapshot(file, bytes) {
   if (file !== 'describe.json') return assertScheduleSnapshot(file, bytes);
   const crlf = bytes.includes(13);
   assert.equal(createHash('sha256').update(bytes).digest('hex'), crlf
+    ? '3c7f3cfee8cd56d77da028a61e771542e70f0cc08ec443ba00dcae090471dd12'
+    : 'dcb1532f322e2e606c61a176c504adaf97e7d0dfa3f68ac9c85d264594e3200b');
+  const prevGuide3181 = Buffer.from(applyPartyPhoto3181Copy(bytes.toString('utf8'), true));
+  assert.equal(createHash('sha256').update(prevGuide3181).digest('hex'), crlf
     ? '7812d5878bde7c96d63ffb8bbb83809f23efbcfdb759dd87634fac1e32cb0e95'
     : '8142679087e9aa01cb4747e0917bae448a246aee5b01063a28ab4b5746c8f353');
-  const prev3180 = Buffer.from(applyGuide3181Copy(bytes.toString('utf8'), true));
+  const prev3180 = Buffer.from(applyGuide3181Copy(prevGuide3181.toString('utf8'), true));
   assert.equal(createHash('sha256').update(prev3180).digest('hex'), crlf
     ? 'f36a53d9bca6cfdaa1b170155711baa5402ff38d3f4847c5acf7845074a4f4a5'
     : '2665272dadf5f18b99443ac5d09637789edbf1b33e477fb76fa1d9f4ec610089');

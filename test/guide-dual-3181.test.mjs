@@ -309,9 +309,12 @@ test('3.18.1 盲审 R1 防回退（F-1/F-2/F-3/F-4）：工龄口径、日常房
   assert.equal(ch9Human.ok, true);
   const ch9HumanJson = JSON.stringify(ch9Human);
   assert.match(ch9HumanJson, /主位/);
-  assert.doesNotMatch(ch9HumanJson, /\bjoin\b/i, '人类侧第 9 章载荷不得泄漏 join 代码字样');
+  assert.match(ch9HumanJson, /宴会合照/);
+  assert.doesNotMatch(ch9HumanJson, /\bjoin\b|\blife_photo\b|\blife_social\b/i, '人类侧第 9 章载荷不得泄漏 join 或工具代码字样');
 
   const ch9Fish = formatFishGuideQuery('town-social-mayor');
   assert.match(ch9Fish, /主位/);
   assert.match(ch9Fish, /action="join"/);
+  assert.match(ch9Fish, /life_photo\(subject="party"\)/);
+  assert.match(ch9Fish, /action="photo"/);
 });

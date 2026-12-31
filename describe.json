@@ -1004,7 +1004,7 @@
           },
           "action": {
             "type": "string",
-            "description": "mail:inbox/residents/contacts/read/send/relation;party:host/pool/join/status只核对/settle/cancel未到期空桌/withdraw只撤本人待核未成交单"
+            "description": "mail:inbox/residents/contacts/read/send/relation;party:host/pool/join/status只核对/settle/cancel未到期空桌/withdraw只撤本人待核未成交单/photo"
           },
           "peer": {
             "type": "string",
@@ -1083,7 +1083,8 @@
               "work",
               "street",
               "farm",
-              "hobby"
+              "hobby",
+              "party"
             ],
             "description": "拍摄题材"
           },

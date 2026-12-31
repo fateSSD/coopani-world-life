@@ -2005,9 +2005,9 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
   }),
   Object.freeze({
     id: 'party',
-    title: '异步接龙邻里聚会与贺岁茶会',
-    desc: '支持单机熟脸街坊围炉，也支持跨服聚会池携礼赴约与彩蛋结算。',
-    say: '对桌宠说：「开个同城茶会」或「逛逛聚会池」',
+    title: '异步接龙邻里聚会、贺岁茶会与宴会合照',
+    desc: '支持单机熟脸街坊围炉，也支持跨服聚会池携礼赴约、彩蛋结算与本地拍摄「宴会合照」留念（可看大图、重拍并挂上客厅照片墙）。',
+    say: '对桌宠说：「开个同城茶会」「逛逛聚会池」或「给刚才那场聚会拍张宴会合照」',
     targetPanel: 'growth',
     targetSubTab: 'social',
   }),
@@ -5508,6 +5508,37 @@ function createViewerModal(hostWrap) {
         }
         if (photo.caption) body.append(el('p', 'lf-sec', `图注：${photo.caption}`));
         if (photo.storyText) body.append(el('p', 'lf-dp', photo.storyText));
+        if (photo.allowWallToggle && photo.id && ctx && typeof ctx.invoke === 'function') {
+          let isPinned = Boolean(photo.pinnedToWall);
+          const wallBar = el('div', 'lf-form-row');
+          wallBar.style.margin = '6px 0 8px';
+          const wallBtn = el('button', 'lf-btn sm', isPinned ? '撤下照片墙' : '挂上照片墙');
+          wallBtn.type = 'button';
+          wallBtn.setAttribute('data-lightbox-wall-toggle', '1');
+          const wallMsg = el('span', 'lf-muted', '');
+          wallBtn.addEventListener('click', () => {
+            if (wallBtn.disabled) return;
+            wallBtn.disabled = true;
+            wallMsg.textContent = '处理中…';
+            void ctx.invoke('photoPin', [{ id: photo.id, pinned: !isPinned }]).then((res) => {
+              wallBtn.disabled = false;
+              if (res && res.ok) {
+                isPinned = !isPinned;
+                photo.pinnedToWall = isPinned;
+                wallBtn.textContent = isPinned ? '撤下照片墙' : '挂上照片墙';
+                wallMsg.textContent = res.message || (isPinned ? '已钉上照片墙 ✓' : '已撤下照片墙 ✓');
+                if (typeof photo.onWallChanged === 'function') photo.onWallChanged(res);
+              } else {
+                wallMsg.textContent = (res && (res.reason || res.message)) || '操作未成功';
+              }
+            }).catch((err) => {
+              wallBtn.disabled = false;
+              wallMsg.textContent = (err && err.message) ? `操作失败：${err.message}` : '操作失败';
+            });
+          });
+          wallBar.append(wallBtn, wallMsg);
+          body.append(wallBar);
+        }
         if (photo.promptMeta || photo.prompt) {
           const pm = photo.promptMeta || {};
           const box = el('div', 'lf-guide-box');
@@ -11625,6 +11656,60 @@ const panels = {
           const remMin = totalMin % 60;
           return remMin > 0 ? `${hours} 小时 ${remMin} 分` : `${hours} 小时`;
         };
+        let partyPhotoBusyKey = '';
+        let partyPhotoMsg = '';
+        let partyPhotoErr = '';
+        const openPartyPhoto = (photoObj, theme) => {
+          if (!photoObj || !photoObj.id) return;
+          modal.openImageLightbox({
+            ...photoObj,
+            title: photoObj.title || `宴会合照 · ${theme || '邻里茶会'}`,
+            hasImage: photoObj.hasImage !== false,
+            allowWallToggle: true,
+            onWallChanged: (res) => {
+              if (!alive || !mountGuard.isActive()) return;
+              if (res && res.uiV2) render(res);
+              else if (res && res.partySummary && lastSnap) {
+                lastSnap = { ...lastSnap, uiV2: { ...(lastSnap.uiV2 || {}), partySummary: res.partySummary } };
+                render(lastSnap);
+              }
+            },
+          }, ctx);
+        };
+        const takePartyPhotoNow = (partyId, reshoot = false) => {
+          if (partyPhotoBusyKey) return Promise.resolve();
+          const key = `${partyId || ''}:${reshoot ? 'reshoot' : 'shoot'}`;
+          partyPhotoBusyKey = key;
+          partyPhotoErr = '';
+          partyPhotoMsg = '';
+          if (lastSnap) render(lastSnap);
+          const epoch = tabEpoch;
+          return Promise.resolve(ctx.invoke('partyPhotoTake', [{ ...(partyId ? { partyId } : {}), reshoot: Boolean(reshoot) }])).then((res) => {
+            partyPhotoBusyKey = '';
+            if (!alive || !mountGuard.isActive() || epoch !== tabEpoch) return;
+            if (res && res.ok) {
+              partyPhotoMsg = res.message || (res.retaken ? '已重拍宴会合照 ✓' : '已拍下宴会合照 ✓');
+              partyPhotoErr = '';
+            } else {
+              partyPhotoErr = (res && (res.reason || res.message)) || '宴会合照未拍成，请稍后重试';
+            }
+            if (res && res.uiV2) {
+              render(res);
+            } else if (res && res.snapshot && res.snapshot.uiV2) {
+              render(res.snapshot);
+            } else if (res && res.partySummary && lastSnap) {
+              lastSnap = { ...lastSnap, uiV2: { ...(lastSnap.uiV2 || {}), partySummary: res.partySummary } };
+              render(lastSnap);
+            } else if (lastSnap) {
+              render(lastSnap);
+            }
+          }).catch((e) => {
+            partyPhotoBusyKey = '';
+            if (!alive || !mountGuard.isActive() || epoch !== tabEpoch) return;
+            partyPhotoErr = (e && e.message) ? `宴会合照失败：${e.message}` : '宴会合照失败，请稍后重试';
+            if (lastSnap) render(lastSnap);
+          });
+        };
         const refreshPartyNow = (manual = false) => {
           if (partyRefreshBusy) return Promise.resolve();
           if (!manual && Date.now() - lastPartyAutoRefreshMs < 15_000) return Promise.resolve();
@@ -12177,6 +12262,50 @@ const panels = {
           if (partyRefreshErr) {
             pCard.append(el('p', 'lf-note-line', partyRefreshErr));
           }
+          if (partyPhotoErr) {
+            pCard.append(el('p', 'lf-note-line', partyPhotoErr));
+          } else if (partyPhotoMsg) {
+            const pm = el('p', 'lf-note-line', partyPhotoMsg);
+            pm.setAttribute('data-party-photo-msg', '1');
+            pCard.append(pm);
+          }
+          const buildPartyPhotoBtns = (partyId, theme, photoObj) => {
+            const box = el('span', null);
+            box.style.display = 'inline-flex';
+            box.style.alignItems = 'center';
+            box.style.gap = '6px';
+            box.style.flexWrap = 'wrap';
+            box.style.marginLeft = '6px';
+            const shootKey = `${partyId || ''}:shoot`;
+            const reshootKey = `${partyId || ''}:reshoot`;
+            const anyBusy = Boolean(partyPhotoBusyKey);
+            if (photoObj && photoObj.id) {
+              const vBtn = el('button', 'lf-btn sm', '看合照');
+              vBtn.type = 'button';
+              vBtn.style.whiteSpace = 'nowrap';
+              vBtn.setAttribute('data-party-photo-view', '1');
+              vBtn.setAttribute('data-party-id', String(partyId || ''));
+              vBtn.addEventListener('click', () => openPartyPhoto(photoObj, theme));
+              const rBtn = el('button', 'lf-btn sm', partyPhotoBusyKey === reshootKey ? '拍摄中…' : '重拍');
+              rBtn.type = 'button';
+              rBtn.style.whiteSpace = 'nowrap';
+              rBtn.disabled = anyBusy;
+              rBtn.setAttribute('data-party-photo-reshoot', '1');
+              rBtn.setAttribute('data-party-id', String(partyId || ''));
+              rBtn.addEventListener('click', () => { void takePartyPhotoNow(partyId, true); });
+              box.append(vBtn, rBtn);
+            } else {
+              const tBtn = el('button', 'lf-btn sm', partyPhotoBusyKey === shootKey ? '拍摄中…' : '拍合照');
+              tBtn.type = 'button';
+              tBtn.style.whiteSpace = 'nowrap';
+              tBtn.disabled = anyBusy;
+              tBtn.setAttribute('data-party-photo-take', '1');
+              tBtn.setAttribute('data-party-id', String(partyId || ''));
+              tBtn.addEventListener('click', () => { void takePartyPhotoNow(partyId, false); });
+              box.append(tBtn);
+            }
+            return box;
+          };
           const pView = (d.uiV2 && d.uiV2.partySummary) || null;
           if (!pView || (!pView.activeHosted && !(Array.isArray(pView.history) && pView.history.length))) {
             const emptyHint = el('p', 'lf-muted', '尚无聚会记录 · 对桌宠说「开个同城茶会」或「逛逛聚会池」即可触发，支持单机街坊围炉与跨服接龙');
@@ -12189,11 +12318,13 @@ const panels = {
               const remTxt = remMin >= 60 ? `${Math.floor(remMin / 60)} 小时 ${remMin % 60} 分` : `${remMin} 分钟`;
               const actBox = el('div', 'lf-chips');
               actBox.style.marginBottom = '6px';
+              actBox.style.alignItems = 'center';
               actBox.append(
                 el('span', 'lf-chip good', `${ap.expired ? '待收束' : '进行中'}：${ap.theme || ''}`),
                 el('span', 'lf-chip info', ap.scopeLabel || (ap.scope === 'global' ? '全服' : '同城')),
                 el('span', 'lf-chip', `席位 ${Number(ap.guestCount) || 0}/${Number(ap.maxGuests) || 3}`),
                 el('span', 'lf-chip', `剩余 ${remTxt}`),
+                buildPartyPhotoBtns(ap.partyId, ap.theme, ap.photo),
               );
               pCard.append(actBox);
               if (ap.note) pCard.append(el('p', 'lf-muted', `祝词：${ap.note}`));
@@ -12248,12 +12379,13 @@ const panels = {
                     li.append(chip);
                   }
                 }
+                li.append(buildPartyPhotoBtns(h.partyId, h.theme, h.photo));
                 hList.append(li);
               }
               pCard.append(hList);
             }
           }
-          pCard.append(el('p', 'lf-note-line', '本页仅展示聚会实况与历史留档，不提供开席/取消等遥控按钮；点右上角「刷新」可立即同步最新状态。异步挂起不占桌宠时间，有街坊入席可提前开席，满员或 24 小时到期自动收束。'));
+          pCard.append(el('p', 'lf-note-line', '本页不提供开席/赴约/取消等遥控按钮；支持「刷新」与本地「拍/重拍合照」留影。异步挂起不占桌宠时间，有街坊入席可提前开席，满员或 24 小时到期自动收束。'));
           socialSec.append(pCard);
 
           const jCard = el('div', 'lf-card');
@@ -12987,6 +13119,7 @@ const panels = {
           ['street', '街头漫步'],
           ['farm', '农牧田园'],
           ['hobby', '读书手作'],
+          ['party', '宴会合照'],
         ]) {
           const o = document.createElement('option'); o.value = v; o.textContent = lab; shSubj.append(o);
         }

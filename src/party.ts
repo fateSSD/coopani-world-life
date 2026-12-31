@@ -82,6 +82,7 @@ export interface PartyActiveHosted {
   mode: 'hub' | 'offline';
   hostPetId?: string;
   hubUrl?: string;
+  partyPhotoId?: string;
   canCancel?: boolean;
   /** 本次聚会主办费在日桶的冲正凭据键（取消退款时按原日冲正一次）。 */
   curiositySpendKey?: string;
@@ -108,6 +109,7 @@ export interface PartySummaryRecord {
   summaryText: string;
   rewardMult?: number;
   rewardDelta?: { social?: number; fun?: number; mood?: number };
+  partyPhotoId?: string;
 }
 
 export interface PartyPendingHost {
@@ -341,6 +343,7 @@ function normSummaryRecord(raw: unknown): PartySummaryRecord | null {
     summaryText: normStr(o.summaryText, 240),
     ...(rewardMult !== undefined ? { rewardMult } : {}),
     ...(rewardDelta ? { rewardDelta } : {}),
+    ...(typeof o.partyPhotoId === 'string' && o.partyPhotoId.trim() ? { partyPhotoId: normStr(o.partyPhotoId, 80) } : {}),
   };
 }
 
@@ -370,6 +373,7 @@ export function normPartyState(raw: unknown): PartyRuntimeState | undefined {
         mode: a.mode === 'hub' ? 'hub' : 'offline',
         ...(typeof a.hostPetId === 'string' && a.hostPetId.trim() ? { hostPetId: normStr(a.hostPetId, 80) } : {}),
         ...(typeof a.hubUrl === 'string' && a.hubUrl.trim() ? { hubUrl: normStr(a.hubUrl, 240) } : {}),
+        ...(typeof a.partyPhotoId === 'string' && a.partyPhotoId.trim() ? { partyPhotoId: normStr(a.partyPhotoId, 80) } : {}),
         ...(typeof a.canCancel === 'boolean' ? { canCancel: a.canCancel } : {}),
         ...(typeof a.curiositySpendKey === 'string' && a.curiositySpendKey ? { curiositySpendKey: a.curiositySpendKey.slice(0, 160) } : {}),
       };
@@ -790,6 +794,12 @@ export function recordPartyHistory(
       : (ps.activeHosted && ps.activeHosted.partyId === summary.partyId && typeof ps.activeHosted.createdAt === 'string' && Number.isFinite(Date.parse(ps.activeHosted.createdAt)))
         ? ps.activeHosted.createdAt
         : undefined;
+  const inheritedPhotoId =
+    (typeof summary.partyPhotoId === 'string' && summary.partyPhotoId.trim())
+      ? summary.partyPhotoId.trim()
+      : (ps.activeHosted && ps.activeHosted.partyId === summary.partyId && typeof ps.activeHosted.partyPhotoId === 'string' && ps.activeHosted.partyPhotoId.trim())
+        ? ps.activeHosted.partyPhotoId.trim()
+        : undefined;
   const computedRewardDelta = appliedReward && delta
     ? {
       social: delta.social,
@@ -800,6 +810,7 @@ export function recordPartyHistory(
   const stored: PartySummaryRecord = {
     ...summary,
     ...(inheritedCreatedAt ? { createdAt: inheritedCreatedAt } : {}),
+    ...(inheritedPhotoId ? { partyPhotoId: inheritedPhotoId } : {}),
     ...(appliedReward ? { rewardMult } : {}),
     ...(computedRewardDelta ? { rewardDelta: computedRewardDelta } : {}),
   };

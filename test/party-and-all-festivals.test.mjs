@@ -712,11 +712,11 @@ test('6. 只读面板防 XSS（esc）、聚会卡与「？」弹窗、零操作�
     // 确认 innerHTML 路径仍保留 esc() 防 XSS（静态检查 panel 源代码）
     const panelSrc = readFileSync(new URL('../' + pkg.cortico.webUiClient, import.meta.url), 'utf8');
     assert.match(panelSrc, /const esc = \(v\) =>/, '保留 esc() 辅助函数供 innerHTML 路径使用');
-    // 检查聚会卡零遥控操作按钮（仅保留标题旁「？」帮助按钮与只读「刷新」同步按钮）
+    // 检查聚会卡零遥控操作按钮（仅保留标题旁「？」帮助按钮、只读「刷新」同步按钮与纯本地留影「拍合照/看合照/重拍」按钮）
     const pCardNode = findAll(root, (n) => n.className === 'lf-card' && n.textContent.includes('邻里聚会与贺岁茶会'))[0];
     assert.ok(pCardNode);
     const cardButtons = findAll(pCardNode, (n) => n.tagName === 'BUTTON');
-    assert.ok(cardButtons.every((b) => ['?', '？', '刷新'].includes(b.textContent.trim())), `聚会卡不应含遥控操作按钮，实际：${cardButtons.map((b) => b.textContent)}`);
+    assert.ok(cardButtons.every((b) => ['?', '？', '刷新', '拍合照', '看合照', '重拍', '拍摄中…'].includes(b.textContent.trim())), `聚会卡不应含遥控操作按钮，实际：${cardButtons.map((b) => b.textContent)}`);
     if (typeof cleanup === 'function') cleanup();
 
     // 检查新增代码文件无禁词

@@ -88,6 +88,13 @@ import {
   type LifeCoopContext,
 } from './duo-coop.ts';
 import {
+  buildPartyPhotoSpec,
+  photoSourceFromActive,
+  photoSourceFromHistory,
+  resolvePartyForPhoto,
+  type GroupBanquetConfig,
+} from './party-photo.ts';
+import {
   PARTY_HISTORY_LIMIT,
   PARTY_MIN_GIFT_VALUE,
   PARTY_TTL_MS,
@@ -12878,6 +12885,317 @@ export class LifeWorld implements World {
     }
   }
 
+  /** Item 297：聚会视图附加已拍宴会合照轻量元信息，供面板直接展示「拍合照 / 看合照 / 重拍」并开灯箱。 */
+  private buildEnrichedPartyPanelView(nowMs: number) {
+    const base = buildPartyPanelView(this.state.partyState, nowMs);
+    const wallIds = new Set(this.state.homeDecor?.photoWallIds ?? []);
+    const briefOf = (photoId?: string) => {
+      const pid = String(photoId ?? '').trim();
+      if (!pid) return undefined;
+      const rec = this.photoBook.get(pid);
+      if (!rec) return undefined;
+      return {
+        id: rec.id,
+        handle: rec.handle,
+        title: rec.title,
+        caption: rec.caption,
+        storyText: rec.storyText,
+        dateKey: rec.dateKey,
+        city: rec.city,
+        place: rec.place,
+        pinnedToWall: Boolean(rec.pinnedToWall || wallIds.has(rec.handle) || wallIds.has(rec.id)),
+        hasImage: true,
+        generationsCount: Array.isArray(rec.generations) ? rec.generations.length : 0,
+      };
+    };
+    const activeHosted = base.activeHosted
+      ? (() => {
+          const photo = briefOf(base.activeHosted!.partyPhotoId);
+          return { ...base.activeHosted!, ...(photo ? { photo } : {}) };
+        })()
+      : null;
+    const history = base.history.map((h) => {
+      const photo = briefOf(h.partyPhotoId);
+      return { ...h, ...(photo ? { photo } : {}) };
+    });
+    return { ...base, activeHosted, history };
+  }
+
+  /** Item 297：邻里聚会「宴会合照」统一入口（双工具 + 面板共源；豁免旅途禁拍且绝不修改 currentOutfit）。 */
+  public async shootPartyPhoto(opts: {
+    partyId?: string;
+    query?: string;
+    reshoot?: boolean;
+    title?: string;
+    caption?: string;
+    outfit?: string;
+    direction?: string;
+    pinToWall?: boolean;
+    previewing?: boolean;
+    force?: boolean;
+    fromPanel?: boolean;
+  } = {}): Promise<{
+    ok: boolean;
+    reason?: string;
+    reused?: boolean;
+    retaken?: boolean;
+    photo?: LifePhotoRecord;
+    preview?: {
+      prompt: string;
+      used: string[];
+      mode: 'modules' | 'classic' | 'center';
+      scene: LifeModuleSceneContext;
+      backend: LifeImageBackend;
+      refs: string[];
+      captureKey: string;
+      negative?: string;
+      negativeAction?: LifePhotoPromptMeta['negativeAction'];
+      revision?: string | null;
+      releaseHash?: string | null;
+      source?: string;
+      cached?: boolean;
+      warnings?: string[];
+    };
+    partyId?: string;
+    theme?: string;
+    totalPeople?: number;
+  }> {
+    const now = this.now();
+    const generation = this.stateGeneration;
+    if (this.stateCleared) return { ok: false, reason: '生活档案刚刚被清理，暂无法拍摄宴会合照。' };
+
+    const resolved = resolvePartyForPhoto(this.state.partyState, {
+      partyId: opts.partyId,
+      query: opts.query,
+    });
+    if (!resolved.ok) return { ok: false, reason: resolved.reason };
+
+    let source = resolved.kind === 'history'
+      ? photoSourceFromHistory(resolved.history!)
+      : photoSourceFromActive(resolved.active!, this.opts.botName);
+
+    // 联机开放中聚会本地不含完整 guests 时，短超时只读补查实时宾客与自带菜（失败优雅降级，绝不阻断）。
+    if (resolved.kind === 'active' && resolved.active && resolved.active.mode === 'hub' && this.isHubMode()) {
+      try {
+        const auth = await this.ensureHubReady(generation);
+        if (auth && generation === this.stateGeneration && !this.stateCleared && this.hubAuth === auth && auth.hubUrl === this.activeHubUrl()) {
+          const stRes = await hubPartyStatus(auth.hubUrl, auth.token, 2_500);
+          if (generation === this.stateGeneration && !this.stateCleared && this.hubAuth === auth && auth.hubUrl === this.activeHubUrl() && stRes.ok && stRes.data) {
+            const actHit = stRes.data.activeHosted && stRes.data.activeHosted.partyId === resolved.active.partyId
+              ? stRes.data.activeHosted
+              : (Array.isArray(stRes.data.openParties) ? stRes.data.openParties.find((p) => p?.partyId === resolved.active!.partyId) : undefined);
+            if (actHit && Array.isArray(actHit.guests)) {
+              const liveGuests = actHit.guests.map((g) => ({
+                guestPetId: g.guestPetId,
+                displayName: g.displayName,
+                giftName: g.giftName,
+                newbieExempt: Boolean(g.newbieExempt),
+                eggLabel: String((g.eggResult as Record<string, unknown> | undefined)?.label || g.eggType || ''),
+              }));
+              source = photoSourceFromActive(
+                {
+                  ...resolved.active,
+                  guestCount: Math.max(resolved.active.guestCount, actHit.guestCount, liveGuests.length),
+                },
+                this.opts.botName,
+                liveGuests,
+              );
+            }
+          }
+        }
+      } catch { /* 短超时实时拉宾客失败，优雅降级用本地场次数据继续拍摄 */ }
+    }
+    if (generation !== this.stateGeneration || this.stateCleared) {
+      return { ok: false, reason: '拍摄期间档案已重置，宴会合照已取消。' };
+    }
+
+    const existingPhotoId = String(source.partyPhotoId ?? '').trim();
+    const oldRecord = existingPhotoId ? this.photoBook.get(existingPhotoId) : null;
+    if (!opts.previewing && !opts.reshoot && oldRecord) {
+      if (opts.pinToWall && !oldRecord.pinnedToWall) {
+        this.pinLifePhoto(oldRecord.id, true);
+      }
+      return {
+        ok: true,
+        reused: true,
+        photo: this.photoBook.get(oldRecord.id) ?? oldRecord,
+        partyId: source.partyId,
+        theme: source.theme,
+      };
+    }
+
+    const ws = this.getWorkshopCatalog();
+    const officialDishNames = new Set<string>();
+    for (const r of [...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES, ...WORKBENCH_RECIPES]) {
+      if (r?.name) officialDishNames.add(String(r.name).trim());
+    }
+    for (const sp of CITY_SPECIALTIES) {
+      if (sp?.name) officialDishNames.add(String(sp.name).trim());
+    }
+    for (const r of [...(ws.recipes ?? []), ...(ws.furniture ?? []), ...(ws.specialties ?? [])]) {
+      if ((r as { name?: string })?.name) officialDishNames.add(String((r as { name?: string }).name).trim());
+    }
+
+    const mainChar = this.library.matchCharacter(this.opts.botName);
+    const matchCharacterAppearance = (name: string): string | null => {
+      const hit = this.library.matchByHint('characters', name);
+      if (!hit || (mainChar && hit.id === mainChar.id)) return null;
+      const app = String(hit.appearance ?? '').trim();
+      return app || null;
+    };
+
+    const spec = buildPartyPhotoSpec({
+      source,
+      city: this.town.name,
+      botName: this.opts.botName,
+      selfPetId: this.hubAuth?.petId,
+      officialDishNames,
+      explicitTitle: opts.title,
+      explicitCaption: opts.caption,
+      explicitOutfit: opts.outfit,
+      explicitDirection: opts.direction,
+      matchCharacterAppearance,
+    });
+
+    const centerMode = this.imagePromptSource() === 'center';
+    const shotDirection = centerMode ? spec.centerDirection : spec.direction;
+    const banquetCenterWarning = centerMode && spec.groupBanquet
+      ? '外部提示词中心模式已注入宴会群像覆盖指令（未改动提示词中心 runtime）。'
+      : undefined;
+
+    if (opts.previewing) {
+      const prevRes = await this.takeLifePhoto({
+        title: spec.title,
+        caption: spec.caption,
+        storyText: spec.storyText,
+        subject: 'party',
+        city: this.town.name,
+        place: spec.scene,
+        scene: spec.scene,
+        props: spec.props,
+        outfit: opts.outfit,
+        direction: shotDirection,
+        cast: true,
+        previewing: true,
+        useLiveActivity: false,
+        preserveCurrentOutfit: true,
+        groupBanquet: spec.groupBanquet,
+        banquetFrozenFacts: spec.frozenFacts,
+        banquetCenterWarning,
+        sceneOverrides: spec.sceneOverrides,
+      });
+      return {
+        ...prevRes,
+        partyId: source.partyId,
+        theme: source.theme,
+        totalPeople: spec.totalPeople,
+      };
+    }
+
+    if (this.photoShooting) {
+      return { ok: false, reason: '上一张照片还在冲印中，请稍候再试。' };
+    }
+    this.photoShooting = true;
+    try {
+      const res = await this.takeLifePhoto({
+        title: spec.title,
+        caption: spec.caption,
+        storyText: spec.storyText,
+        subject: 'party',
+        city: this.town.name,
+        place: spec.scene,
+        scene: spec.scene,
+        props: spec.props,
+        outfit: opts.outfit,
+        direction: shotDirection,
+        cast: true,
+        pinToWall: Boolean(opts.pinToWall) && !oldRecord,
+        force: Boolean(opts.force || opts.fromPanel),
+        externalPhotoLock: true,
+        useLiveActivity: false,
+        preserveCurrentOutfit: true,
+        groupBanquet: spec.groupBanquet,
+        banquetFrozenFacts: spec.frozenFacts,
+        banquetCenterWarning,
+        sceneOverrides: spec.sceneOverrides,
+      });
+      if (generation !== this.stateGeneration || this.stateCleared) {
+        return { ok: false, reason: '生图期间档案已重置，宴会合照已丢弃。' };
+      }
+      if (!res.ok || !res.photo) {
+        return { ok: false, reason: res.reason || '宴会合照生成失败。' };
+      }
+
+      const bindPartyPhotoId = (boundId: string): void => {
+        const ps = ensurePartyState(this.state);
+        if (ps.activeHosted && ps.activeHosted.partyId === source.partyId) {
+          ps.activeHosted.partyPhotoId = boundId;
+        }
+        const hHit = ps.history.find((h) => h.partyId === source.partyId);
+        if (hHit) hHit.partyPhotoId = boundId;
+        this.saveDeliveredState();
+      };
+
+      if (opts.reshoot && oldRecord) {
+        const nextMeta = res.photo.promptMeta;
+        const prevGen = {
+          file: oldRecord.file,
+          mime: oldRecord.mime,
+          model: oldRecord.model,
+          takenAt: oldRecord.takenAt,
+          prompt: oldRecord.prompt,
+          ...(oldRecord.refs?.length ? { refs: oldRecord.refs } : {}),
+          ...(oldRecord.promptMeta ? { promptMeta: oldRecord.promptMeta } : {}),
+        };
+        const mergedRefs = [...new Set([...(oldRecord.refs ?? []), ...(res.photo.refs ?? [])])];
+        const updated: LifePhotoRecord = {
+          ...oldRecord,
+          title: spec.title,
+          caption: spec.caption,
+          storyText: spec.storyText,
+          file: res.photo.file,
+          mime: res.photo.mime,
+          model: res.photo.model,
+          takenAt: res.photo.takenAt,
+          prompt: res.photo.prompt,
+          refs: mergedRefs,
+          ...(nextMeta ? { promptMeta: nextMeta } : {}),
+          generations: [...(oldRecord.generations ?? []), prevGen],
+        };
+        this.photoBook.remove(res.photo.id);
+        this.photoBook.update(oldRecord.id, updated);
+        bindPartyPhotoId(oldRecord.id);
+        if (opts.pinToWall && !updated.pinnedToWall) {
+          this.pinLifePhoto(oldRecord.id, true);
+        }
+        this.emitLifeBroadcast(this.now());
+        return {
+          ok: true,
+          retaken: true,
+          photo: this.photoBook.get(oldRecord.id) ?? updated,
+          partyId: source.partyId,
+          theme: source.theme,
+          totalPeople: spec.totalPeople,
+        };
+      }
+
+      bindPartyPhotoId(res.photo.id);
+      this.emitLifeBroadcast(this.now());
+      return {
+        ok: true,
+        photo: res.photo,
+        partyId: source.partyId,
+        theme: source.theme,
+        totalPeople: spec.totalPeople,
+      };
+    } catch (e) {
+      this.log?.warn(`模拟鱼生：宴会合照生成失败：${(e as Error).message}`);
+      return { ok: false, reason: (e as Error).message || '宴会合照生成失败' };
+    } finally {
+      this.photoShooting = false;
+    }
+  }
+
   private maybeAutoLifePhoto(opts: {
     title: string;
     subject: string;
@@ -13011,6 +13329,16 @@ export class LifeWorld implements World {
     };
     /** 单 22：调用方已持有 photoShooting 锁（自动/手动赠礼照共锁）。 */
     externalPhotoLock?: boolean;
+    /** Item 297：是否沿用实时活动（宴会合照强制 false，彻底脱离打工工服与工位劫持）。 */
+    useLiveActivity?: boolean;
+    /** Item 297：禁止改写 state.currentOutfit（宴会合照与旅途补拍守卫）。 */
+    preserveCurrentOutfit?: boolean;
+    /** Item 297：邻里聚会群像配置（仅 subject === 'party' 且总人数 >= 2 时解除内置单人硬锁）。 */
+    groupBanquet?: GroupBanquetConfig;
+    /** Item 297：冻结宴会事实快照，落盘至 promptMeta.sceneSnapshot 供未来相册重拍还原。 */
+    banquetFrozenFacts?: Record<string, unknown>;
+    /** Item 297：外部提示词中心模式下的轻量告警。 */
+    banquetCenterWarning?: string;
   }): Promise<{
     ok: boolean;
     reason?: string;
@@ -13094,6 +13422,7 @@ export class LifeWorld implements World {
               shotDirection: opts.direction,
               sceneHint: opts.scene,
               outfitHint: opts.outfit,
+              useLiveActivity: opts.useLiveActivity,
               excludeShoes: opts.excludeShoes,
               styleTags: this.currentStyleTags(),
               allowStyleSoft: !opts.sceneSnapshot && !opts.overridePrompt,
@@ -13105,6 +13434,9 @@ export class LifeWorld implements World {
       : (opts.moduleCapture?.document
         ?? this.promptModules.resolveForModel(backend.model || 'comfyui')
         ?? (this.promptModules.loadSaved()?.enabled ? this.promptModules.loadSaved() : null));
+    const useLiveActivityFlag = opts.useLiveActivity !== undefined
+      ? opts.useLiveActivity
+      : (!opts.sceneSnapshot && !opts.overridePrompt);
     const { refInfo, libraryHint } = dressing ?? this.resolvePhotoLibraryContext(now, {
       scene,
       castOn,
@@ -13112,7 +13444,7 @@ export class LifeWorld implements World {
       explicitScene: opts.scene,
       explicitProps: opts.props,
       shotDirection: opts.direction,
-      useLiveActivity: !opts.sceneSnapshot && !opts.overridePrompt,
+      useLiveActivity: useLiveActivityFlag,
       policy: centerPolicy,
       excludeShoes: Boolean(opts.excludeShoes),
       styleTags: this.currentStyleTags(),
@@ -13130,6 +13462,7 @@ export class LifeWorld implements World {
           legacy: dressing ? { ...this.cfg, imageCast: '' } : this.cfg,
           libraryHint,
           shotDirection: opts.direction,
+          ...(opts.groupBanquet ? { groupBanquet: opts.groupBanquet } : {}),
         });
     let finalPrompt = (opts.overridePrompt ?? '').trim() || compiled?.prompt || '';
     let negative = String(opts.overrideNegative ?? '').trim();
@@ -13162,6 +13495,9 @@ export class LifeWorld implements World {
       if (libraryHint.trim() && centerSnap?.ok
         && !JSON.stringify(centerSnap.release?.document ?? {}).includes('reference.notes')) {
         centerCompiled.warnings.push('素材库外观线索未进入提示词：当前中心模板未引用 {{reference.notes}}');
+      }
+      if (opts.banquetCenterWarning) {
+        centerCompiled.warnings.push(opts.banquetCenterWarning);
       }
       if (centerCompiled.cached) {
         this.log?.warn(`提示词中心：当前发布不可用，本张使用上次验证成功的版本 ${centerCompiled.revision ?? ''}`);
@@ -13300,6 +13636,12 @@ export class LifeWorld implements World {
     const degradeFields = rawShot.refsDropped
       ? { refsDropped: true as const, degradeReason: REF_DEGRADE_REASON }
       : {};
+    const baseSceneSnap = centerResult
+      ? centerScene!
+      : (centerScene ?? (scene as unknown as Record<string, unknown>));
+    const finalSceneSnapshot = opts.banquetFrozenFacts
+      ? { ...baseSceneSnap, partyBanquet: opts.banquetFrozenFacts }
+      : baseSceneSnap;
     const promptMeta: LifePhotoPromptMeta = centerResult
       ? {
           protocolVersion: 1,
@@ -13308,7 +13650,7 @@ export class LifeWorld implements World {
           engineId: centerResult.engineId,
           mode: 'center',
           source: centerResult.source,
-          sceneSnapshot: centerScene!,
+          sceneSnapshot: finalSceneSnapshot,
           moduleSeed: seed,
           usedModuleIds: centerResult.usedModuleIds,
           positive: finalPrompt,
@@ -13333,7 +13675,7 @@ export class LifeWorld implements World {
           engineId: opts.recordedMeta?.engineId ?? 'builtin',
           mode: opts.overridePrompt ? 'recorded' : 'builtin',
           source: opts.overridePrompt ? 'recorded' : 'builtin',
-          sceneSnapshot: centerScene ?? (scene as unknown as Record<string, unknown>),
+          sceneSnapshot: finalSceneSnapshot,
           moduleSeed: seed,
           usedModuleIds: compiled?.used ?? [],
           positive: finalPrompt,
@@ -13402,7 +13744,7 @@ export class LifeWorld implements World {
       remember(this.state, giftEventText.replace(/。$/, ''), now);
       try { this.persistState(this.state); } catch { /* ignore */ }
     }
-    if (!dressing && opts.outfit?.trim() && !opts.sceneSnapshot && !opts.overridePrompt) {
+    if (!dressing && !opts.preserveCurrentOutfit && opts.outfit?.trim() && !opts.sceneSnapshot && !opts.overridePrompt) {
       const cleanHint = opts.outfit.trim();
       const outfitDateKey = herLocalMoment(this.journey, now).dateKey;
       this.state.currentOutfit = {
@@ -16232,6 +16574,7 @@ export class LifeWorld implements World {
       summary.summaryText.includes(reasonLabel) ? summary.summaryText : `「${theme}」已${reasonLabel}：${summary.summaryText}`,
       guestRoster ? `赴约街坊：${guestRoster}。` : '',
       rewardBit,
+      '想留念可拍张宴会合照（life_photo(subject="party")）。',
     ].filter(Boolean).join('');
     let stage = '';
     if (rec.added) {
@@ -16323,6 +16666,7 @@ export class LifeWorld implements World {
       hubActiveHosted = act && act.status === 'open' ? act : null;
       if (act && act.status === 'open') {
         const inheritedKey = opts.partySpendKeyFor(act.partyId);
+        const existingPhotoId = ps.activeHosted?.partyId === act.partyId ? ps.activeHosted.partyPhotoId : undefined;
         ps.activeHosted = {
           partyId: act.partyId,
           scope: act.scope,
@@ -16339,6 +16683,7 @@ export class LifeWorld implements World {
           mode: 'hub',
           hostPetId: act.hostPetId || auth.petId,
           hubUrl: auth.hubUrl,
+          ...(existingPhotoId ? { partyPhotoId: existingPhotoId } : {}),
           ...(inheritedKey ? { curiositySpendKey: inheritedKey } : {}),
         };
         if (inheritedKey && opts.rememberPartySpendKey) opts.rememberPartySpendKey(act.partyId, inheritedKey);
@@ -16624,7 +16969,7 @@ export class LifeWorld implements World {
                     : g.displayName
               )).join('、');
               const guestClause = guestParts ? `共 ${s.guestCount} 位街坊：${guestParts}` : `共 ${s.guestCount} 位街坊`;
-              newlySyncedHeadlines.push(`刚刚同步到已收束聚会：「${s.theme}」已于 ${hm} ${reasonLabel}（${guestClause}），收益已入账，详情已记入聚会历史。`);
+              newlySyncedHeadlines.push(`刚刚同步到已收束聚会：「${s.theme}」已于 ${hm} ${reasonLabel}（${guestClause}），收益已入账，详情已记入聚会历史。想留念可拍张宴会合照（life_photo(subject="party")）。`);
             }
           }
         }
@@ -17085,7 +17430,24 @@ export class LifeWorld implements World {
       };
     }
 
-    return { text: '不认识聚会操作 action，可用：host / pool / join / status / settle / cancel / withdraw（仅用于放弃未成交的待核原单）。' };
+    if (action === 'photo') {
+      const partyId = String(args?.party_id ?? args?.partyId ?? '').trim() || undefined;
+      const query = String(args?.what ?? '').trim() || undefined;
+      const caption = String(args?.note ?? '').trim() || undefined;
+      const shot = await this.shootPartyPhoto({ partyId, query, caption });
+      if (!shot.ok || !shot.photo) {
+        return { ok: false, text: `宴会合照未拍成：${shot.reason ?? '生图失败'}` };
+      }
+      if (shot.reused) {
+        return {
+          text: `这场聚会「${shot.theme || shot.photo.title}」已经留过宴会合照了（id: ${shot.photo.id}，句柄 ${shot.photo.handle}）：${shot.photo.caption}。未重复生图，如需换一张可在面板「成长 → 社交与旅行」点「重拍」。`,
+        };
+      }
+      const wallTxt = shot.photo.pinnedToWall ? '，并已挂上客厅照片墙' : '';
+      return { text: `拍好了宴会合照「${shot.photo.title}」（id: ${shot.photo.id}，存入相册${wallTxt}）：${shot.photo.caption}` };
+    }
+
+    return { text: '不认识聚会操作 action，可用：host / pool / join / status / settle / cancel / photo / withdraw（仅用于放弃未成交的待核原单）。' };
   }
 
   private toolSocial(): ToolDef {
@@ -17104,7 +17466,7 @@ export class LifeWorld implements World {
           who: { type: 'string', description: '街坊名或id' },
           gift: { type: 'string', description: '串门/聚会礼或自带菜' },
           note: { type: 'string', description: '留言/祝词/撤回单号' },
-          action: { type: 'string', description: 'mail:inbox/residents/contacts/read/send/relation;party:host/pool/join/status只核对/settle/cancel未到期空桌/withdraw只撤本人待核未成交单' },
+          action: { type: 'string', description: 'mail:inbox/residents/contacts/read/send/relation;party:host/pool/join/status只核对/settle/cancel未到期空桌/withdraw只撤本人待核未成交单/photo' },
           peer: { type: 'string', description: '对方名或petId' },
           conversation_id: { type: 'string', description: '会话id' },
           message: { type: 'string', description: '信文' },
@@ -31307,7 +31669,7 @@ export class LifeWorld implements World {
           title: { type: 'string', description: '照片标题' },
           subject: {
             type: 'string',
-            enum: ['daily', 'home', 'meal', 'work', 'street', 'farm', 'hobby'],
+            enum: ['daily', 'home', 'meal', 'work', 'street', 'farm', 'hobby', 'party'],
             description: '拍摄题材',
           },
           direction: { type: 'string', description: '构图、光线与动作补充' },
@@ -31352,6 +31714,22 @@ export class LifeWorld implements World {
           });
         }
         if (action === 'preview') {
+          if (String(args?.subject ?? '').trim() === 'party') {
+            const res = await this.shootPartyPhoto({
+              query: args?.query,
+              title: args?.title,
+              caption: args?.caption,
+              outfit: args?.outfit,
+              direction: args?.direction,
+              previewing: true,
+            });
+            if (!res.ok || !res.preview) return { text: res.reason ?? '宴会合照提示词预览失败。' };
+            return {
+              text: `模式：${res.preview.mode}（使用模块：${res.preview.used.join(', ')}）\n`
+                + `参考图：${res.preview.refs.join('、') || '无'}\n`
+                + `提示词预览：\n${res.preview.prompt}`,
+            };
+          }
           if (this.inJourneyTripForPhoto()) {
             return { text: '这次没拍成：现在正在出门旅行途中，旅途留影请改用环游世界的 journey_photo（life_photo 只管在家与日常生活）。' };
           }
@@ -31387,6 +31765,25 @@ export class LifeWorld implements World {
           const res = this.pinLifePhoto(target, true);
           const dropNote = res.evicted ? `墙面已满（${res.photoWallIds.length}/${res.cap ?? 6}），已自动撤下最早挂上的「${res.evicted.title}」为新照腾位。` : '';
           return { text: res.ok ? `已将生活照 ${target} 钉上家里客厅照片墙（墙面共 ${res.photoWallIds.length} 张）。${dropNote}` : (res.reason ?? '没能挂上照片墙。') };
+        }
+        if (String(args?.subject ?? '').trim() === 'party') {
+          const shot = await this.shootPartyPhoto({
+            query: args?.query,
+            title: args?.title,
+            caption: args?.caption,
+            outfit: args?.outfit,
+            direction: args?.direction,
+            pinToWall: Boolean(args?.pin_to_wall),
+          });
+          if (!shot.ok || !shot.photo) return { text: `这次没拍成：${shot.reason ?? '宴会合照生成失败'}` };
+          if (shot.reused) {
+            const wallNote = args?.pin_to_wall && shot.photo.pinnedToWall ? '，并已挂上客厅照片墙' : '';
+            return {
+              text: `这场聚会「${shot.theme || shot.photo.title}」已经留过宴会合照了（id: ${shot.photo.id}，句柄 ${shot.photo.handle}${wallNote}）：${shot.photo.caption}。未重复生图，如需重拍可在面板「成长 → 社交与旅行」点「重拍」。`,
+            };
+          }
+          const wallTxt = shot.photo.pinnedToWall ? '，并已挂上客厅照片墙' : '';
+          return { text: `拍好了「${shot.photo.title}」（id: ${shot.photo.id}，存入相册${wallTxt}）：${shot.photo.caption}` };
         }
         if (this.inJourneyTripForPhoto()) {
           return { text: '这次没拍成：现在正在出门旅行途中，旅途留影请改用环游世界的 journey_photo（life_photo 只管在家与日常生活）。' };
@@ -32872,8 +33269,49 @@ export class LifeWorld implements World {
       const snapNow = this.now();
       return {
         ok: true,
-        partySummary: buildPartyPanelView(this.state.partyState, snapNow.getTime()),
+        partySummary: this.buildEnrichedPartyPanelView(snapNow.getTime()),
         ...this.panelSnapshot(snapNow),
+      };
+    }
+    if (method === 'partyPhotoTake') {
+      const raw = (Array.isArray(args) ? args[0] : args) as Record<string, unknown> | undefined;
+      const partyId = typeof raw?.partyId === 'string' ? raw.partyId.trim() : undefined;
+      const query = typeof raw?.query === 'string' ? raw.query.trim() : undefined;
+      const reshoot = Boolean(raw?.reshoot);
+      const shot = await this.shootPartyPhoto({
+        ...(partyId ? { partyId } : {}),
+        ...(query ? { query } : {}),
+        reshoot,
+        fromPanel: true,
+        force: true,
+      });
+      const snapNow = this.now();
+      const snapshot = this.panelSnapshot(snapNow);
+      const partySummary = this.buildEnrichedPartyPanelView(snapNow.getTime());
+      if (!shot.ok || !shot.photo) {
+        return {
+          ok: false,
+          reason: shot.reason || '宴会合照未拍成，请稍后重试。',
+          message: shot.reason || '宴会合照未拍成，请稍后重试。',
+          partySummary,
+          snapshot,
+          ...snapshot,
+        };
+      }
+      const message = shot.retaken
+        ? `已重拍宴会合照「${shot.photo.title}」✓`
+        : shot.reused
+          ? `已打开已有宴会合照「${shot.photo.title}」`
+          : `已拍下宴会合照「${shot.photo.title}」✓`;
+      return {
+        ok: true,
+        reused: Boolean(shot.reused),
+        retaken: Boolean(shot.retaken),
+        photo: shot.photo,
+        message,
+        partySummary,
+        snapshot,
+        ...snapshot,
       };
     }
     if (panel==='now' && method==='heritageHistory') return this.olderHeritage(args);
@@ -33957,6 +34395,18 @@ export class LifeWorld implements World {
         return { photos: this.albumSnapshot({ includeDataUrl: false }), photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])] };
       }
       if (method === 'photoShoot') {
+        if (String(raw?.subject ?? '').trim() === 'party') {
+          const shot = await this.shootPartyPhoto({
+            title: raw?.title,
+            direction: raw?.direction,
+            caption: raw?.caption,
+            outfit: raw?.outfit,
+            pinToWall: Boolean(raw?.pinToWall),
+            force: true,
+            fromPanel: true,
+          });
+          return { ...shot, photos: this.albumSnapshot({ includeDataUrl: false }), photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])] };
+        }
         const shot = await this.takeLifePhoto({
           title: raw?.title,
           subject: raw?.subject,
@@ -33988,6 +34438,19 @@ export class LifeWorld implements World {
     }
 
     if (panelNorm === 'growth') {
+      if (method === 'photoPin') {
+        const raw = (Array.isArray(args) ? args[0] : args) as Record<string, unknown> | undefined;
+        const res = this.pinLifePhoto(String(raw?.id ?? ''), raw?.pinned !== false);
+        const snapNow = this.now();
+        return {
+          ...res,
+          message: res.ok ? (raw?.pinned === false ? '已撤下照片墙 ✓' : '已钉上照片墙 ✓') : res.reason,
+          partySummary: this.buildEnrichedPartyPanelView(snapNow.getTime()),
+          ...this.panelSnapshot(snapNow),
+          photos: this.albumSnapshot({ includeDataUrl: false }),
+          photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])],
+        };
+      }
       const diaryListPayload = () => {
         const snap = this.panelSnapshot(now);
         const today = localDateKey(now);
@@ -36268,7 +36731,7 @@ export class LifeWorld implements World {
             ...u,
             recipeCount: countFestivalRecipesById(u.id),
           })),
-          partySummary: buildPartyPanelView(this.state.partyState, now.getTime()),
+          partySummary: this.buildEnrichedPartyPanelView(now.getTime()),
           modSlotCards: (() => {
             const cards: any[] = [];
             if (mayor.card) cards.push(mayor.card);

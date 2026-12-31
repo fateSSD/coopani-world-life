@@ -89,6 +89,12 @@ export interface CompileLifePromptInput {
   };
   libraryHint?: string;
   shotDirection?: string;
+  /** Item 297：仅 subject === 'party' 且总人数 >= 2 时启用，精准解除内置单人硬锁（其他 7 题材 0 改动）。 */
+  groupBanquet?: {
+    totalPeople: number;
+    guestCount: number;
+    theme: string;
+  };
 }
 
 export interface CompileLifePromptResult {
@@ -303,9 +309,16 @@ function candidateIndex(seed: string, id: string, count: number): number {
 }
 
 export function compileLifePhotoPrompt(input: CompileLifePromptInput): CompileLifePromptResult {
-  const { document, scene, cast, facialReference, seed, legacy, libraryHint = '', shotDirection = '' } = input;
+  const { document, scene, cast, facialReference, seed, legacy, libraryHint = '', shotDirection = '', groupBanquet } = input;
   const trimmedDirection = shotDirection.trim();
   const trimmedHint = libraryHint.trim();
+  const banquetActive = scene.subject === 'party' && Boolean(groupBanquet && groupBanquet.totalPeople >= 2 && groupBanquet.guestCount >= 1);
+  const banquetSceneClause = banquetActive
+    ? `Show a warm, lively ${groupBanquet!.totalPeople}-person neighborhood banquet gathering around the dining table for "${groupBanquet!.theme}" with natural cheerful interaction.`
+    : '';
+  const banquetIntegrationClause = banquetActive
+    ? `Keep the main character (Reference Image 1) clearly recognizable in clean 2D anime cel-shaded style, surrounded by ${groupBanquet!.guestCount} friendly distinct 2D anime neighbor companions with unique hairstyles, hair colors, and cozy festive outfits — never clone the protagonist's face or outfit onto other guests.`
+    : '';
 
   if (document && document.enabled) {
     const scope: PromptModuleScope = cast ? 'character' : 'landscape';
@@ -354,6 +367,26 @@ export function compileLifePhotoPrompt(input: CompileLifePromptInput): CompileLi
         prompt = m.candidates[candidateIndex(seed, m.id, m.candidates.length)] ?? '';
       }
       if (!prompt.trim()) continue;
+      if (banquetActive) {
+        if (m.id === 'sceneSetting' || /Do not add unrequested pets or extra people\./i.test(prompt)) {
+          prompt = prompt.replace(/Do not add unrequested pets or extra people\./gi, banquetSceneClause);
+        }
+        if (m.id === 'integrationSetting' || /keep ONLY the main character/i.test(prompt)) {
+          prompt = prompt.replace(
+            /keep ONLY the main character[^.,;]*(?:,\s*seamlessly composited)?/gi,
+            `${banquetIntegrationClause} Seamlessly composited`,
+          );
+          if (/keep ONLY the main character/i.test(prompt)) {
+            prompt = prompt.replace(/keep ONLY the main character/gi, banquetIntegrationClause);
+          }
+        }
+        if (m.id === 'lightingSetting') {
+          prompt = prompt.replace(
+            /\(e\.g\.\s*ceiling LED lights for clinics\/offices[^)]*\)/gi,
+            '(warm dining pendant lamps, lantern glow, and cozy indoor banquet lighting)',
+          );
+        }
+      }
       parts.push(prompt.trim());
       used.push(m.id);
     }
@@ -369,7 +402,9 @@ export function compileLifePhotoPrompt(input: CompileLifePromptInput): CompileLi
       if (ctxPairs.length) parts.unshift(`Current life scene: ${ctxPairs.join(' | ')}.`);
       if (trimmedHint) parts.push(`Visual reference notes: ${trimmedHint}`);
       parts.push(cast
-        ? 'The main character appears naturally in this everyday life scene.'
+        ? (banquetActive
+          ? `The main character appears naturally at the lively ${groupBanquet!.totalPeople}-person neighborhood banquet table alongside ${groupBanquet!.guestCount} distinct neighbor companions.`
+          : 'The main character appears naturally in this everyday life scene.')
         : 'Frame the slice-of-life environment without the main character or featured portrait subject.');
       if (cast && facialReference) {
         parts.push(
@@ -405,6 +440,9 @@ export function compileLifePhotoPrompt(input: CompileLifePromptInput): CompileLi
   }
   if (cast && scene.outfit?.trim() && !trimmedHint.includes('穿着：')) {
     classicParts.push(`Outfit: ${scene.outfit.trim()}`);
+  }
+  if (banquetActive && cast) {
+    classicParts.push(`Group banquet composition: ${banquetSceneClause} ${banquetIntegrationClause}`);
   }
   if (trimmedHint) classicParts.push(`Library anchors: ${trimmedHint}`);
   if (trimmedDirection) classicParts.push(`Shot direction: ${trimmedDirection}`);

@@ -9,7 +9,7 @@ import { herLocalMoment, readJourney } from '../src/bridge.ts';
 import { emptySchedule, recordCompletedActivity, scheduleFocus } from '../src/schedule.ts';
 import { StateStore } from '../src/state.ts';
 import { applyBuyCopy, applyDescribeAlign3170, applyGrowthCopy, applyPartyCopy, applyWithdrawCopy } from './fixtures/schedule-contract.mjs';
-import { applyCopy3174, applyPaidLeaveCopy, applyGuide3181Copy, wageTools, assertWageSnapshot } from './fixtures/wage-contract.mjs';
+import { applyCopy3174, applyPaidLeaveCopy, applyGuide3181Copy, applyPartyPhoto3181Copy, wageTools, assertWageSnapshot } from './fixtures/wage-contract.mjs';
 
 function fixture(t, at = new Date(2026, 11, 27, 10)) {
   const dataDir = mkdtempSync(join(tmpdir(), 'life-schedule-write-'));
@@ -61,9 +61,10 @@ test('赠礼照的界面说明完整且 describe.json 与 Cortico 自描述对�
     const expected = JSON.parse(applyCopy3174(applyWithdrawCopy(applyPartyCopy(applyDescribeAlign3170(legacyGift)))));
     expected.tools = wageTools(expected.tools);
     const expectedWithLeave = applyPaidLeaveCopy(JSON.stringify(expected, null, 2) + '\n');
-    const expectedWithGuide = JSON.parse(applyGuide3181Copy(expectedWithLeave));
+    const expectedWithGuide = applyGuide3181Copy(expectedWithLeave);
+    const expectedWithPartyPhoto = JSON.parse(applyPartyPhoto3181Copy(expectedWithGuide));
     assert.throws(() => assertWageSnapshot('describe.json', Buffer.from(applyBuyCopy(text, true))));
-    assert.deepEqual(JSON.parse(text), expectedWithGuide);
+    assert.deepEqual(JSON.parse(text), expectedWithPartyPhoto);
     assert.throws(() => assertWageSnapshot('describe.json', old));
   }
   for (const bad of [lf.replace('"additionalProperties": false', '"additionalProperties": true'), lf.replace('\n', '\r\n'), lf + ' ']) {

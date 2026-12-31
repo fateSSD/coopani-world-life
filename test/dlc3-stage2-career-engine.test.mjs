@@ -370,9 +370,9 @@ test('DLC3-2.9 dlc3-delta ≤ 1,800 / 600；def-22 / full-25 / all-28 达标且�
     };
     const closedTools = Object.values(closed);
     assert.deepEqual(closedTools.map((t) => t.length), [20, 23, 26]);
-    assert.deepEqual(closedTools.map((t) => payloadOf(t).length), [18_601, 19_652, 21_545], '关闭态字符数与双侧全攻略基线一致');
-    assert.deepEqual(closedTools.map((t) => estTokens(payloadOf(wageTools(t, true)))), [5942, 6303, 6918]);
-    assert.deepEqual(closedTools.map((t) => estTokens(payloadOf(t))), [5929, 6295, 6910]);
+    assert.deepEqual(closedTools.map((t) => payloadOf(t).length), [18_615, 19_666, 21_559], '关闭态字符数与 3.18.1 攻略+宴会合照基线一致');
+    assert.deepEqual(closedTools.map((t) => estTokens(payloadOf(wageTools(t, true)))), [5946, 6307, 6922]);
+    assert.deepEqual(closedTools.map((t) => estTokens(payloadOf(t))), [5933, 6299, 6914]);
     for (const tools of closedTools) assert.equal(tools.some((t) => t.name === 'life_career' || t.name === 'life_school'), false);
     const open = {
       def: mk({ ...on, dlcCareerAcademyEnabled: true }),
@@ -381,9 +381,9 @@ test('DLC3-2.9 dlc3-delta ≤ 1,800 / 600；def-22 / full-25 / all-28 达标且�
     };
     const openTools = Object.values(open);
     assert.deepEqual(openTools.map((t) => t.length), [22, 25, 28]);
-    assert.deepEqual(openTools.map((t) => payloadOf(t).length), [20_273, 21_324, 23_217]);
-    assert.deepEqual(openTools.map((t) => estTokens(payloadOf(wageTools(t, true)))), [6477, 6838, 7453]);
-    assert.deepEqual(openTools.map((t) => estTokens(payloadOf(t))), [6464, 6830, 7445]);
+    assert.deepEqual(openTools.map((t) => payloadOf(t).length), [20_287, 21_338, 23_231]);
+    assert.deepEqual(openTools.map((t) => estTokens(payloadOf(wageTools(t, true)))), [6481, 6842, 7457]);
+    assert.deepEqual(openTools.map((t) => estTokens(payloadOf(t))), [6468, 6834, 7449]);
     const single = payloadOf([open.all.at(-1)]);
     assert.equal(single.length, 953, `life_career 净荷 chars ${single.length}`);
     assert.equal(estTokens(single), 306);
