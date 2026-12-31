@@ -1887,12 +1887,24 @@ export class LifeWorld implements World {
       this.settleTasks(completed, now, courseNotices);
       if (current?.kind === 'work' && this.state.activity !== current) {
         const done = completed.find(c => c.kind === 'work' && c.id === current.id && !c.stoppedEarly);
-        this.closeWage(this.state, current.from, done ? (done.workEarned ?? 0) - (done.materialPaid ?? 0) : 0);
+        this.closeWage(
+          this.state,
+          current.from,
+          done ? (done.workEarned ?? 0) - (done.materialPaid ?? 0) : 0,
+          done ? (done.workEarned ?? 0) : 0,
+          'work',
+        );
       }
       const shift = before.dlcCareer?.activeShift;
       if (shift?.phase === 'working' && this.state.dlcCareer?.activeShift?.phase !== 'working') {
         const done = this.state.dlcCareer?.history.find(h => h.id === shift.shiftInstanceId && h.endMode === 'finish');
-        this.closeWage(this.state, shift.shiftInstanceId, done && (done.wage?.gross ?? 0) - done.materialCost);
+        this.closeWage(
+          this.state,
+          shift.shiftInstanceId,
+          done ? (done.wage?.gross ?? 0) - done.materialCost : undefined,
+          done ? (done.wage?.gross ?? 0) + (done.cycleBonus ?? 0) : 0,
+          'career',
+        );
       }
       for (const cb of r.cycleBonuses ?? []) {
         this.queueWorkLedger(this.state, {
@@ -17392,8 +17404,9 @@ export class LifeWorld implements World {
               + (action === 'list' && resolvedWhat && !target && !['list', '换工作', '查看工作', '职业列表'].includes(what) ? '找不到所查岗位，以下仅为示例。' : '')
               + `现在${phase === 'traveling' ? '在路上' : `在${city}`}的工种情况（仅查询；接班用 action="work" 和 job_id，按全名或编号查单岗用 action="list" 和 what）：\n${listTxt}${riskHint}`
               + (outOfTown ? `\n另有 ${outOfTown} 项外地短活，须旅途停驻时才能接。` : '')
-              + (this.isHubMode() ? '\n以上为本地工资。' + (target && jobId && !payPending && page.eligible.length
-                ? await this.wagePreview(target.id) : '本地可接后传 job_id 单查总服购汇额度。') : ''),
+              + '\n直发鲸规则：居家正式普通岗与三期学院工单完班直发鲸（基础岗按原公式净额直发，进阶/持证岗封顶 100 鲸、余款入自有）；外地旅途岗、工坊自定义岗、兼职与加班仅计本地自有资金。'
+              + (this.isHubMode() ? '\n以上为本地工资与直发鲸参考。' + (target && jobId && !payPending && page.eligible.length
+                ? await this.wagePreview(target.id) : '本地可接后传 job_id 单查总服直发鲸核定。') : ''),
           };
         }
         const targetDef = resolvedWhat ? findJob(resolvedWhat, allJobs) : null;
@@ -19010,39 +19023,127 @@ export class LifeWorld implements World {
     }
     const { jobId, townId, street } = source;
     const result = await hubRequest(hubUrl, '/v1/whale-bank/work', { token, strictEnvelope: true, redirect: 'error',
-      body: { action: 'cancel', key, jobId, townId, street, petId } });
+      body: { action: 'cancel', key, jobId, townId, street, petId, payout: proof?.payout ?? 'whale' } });
     const d = result.data;
     if (!current() || !result.ok || d?.petId !== petId || d.key !== key || d.jobId !== jobId
       || !['cancelled','left','paid'].includes(d.status)) return { text: '终态待核，请按原键查本人班次。' };
-    const text = d.status === 'paid' ? '原单已经核薪，未更改。'
-      : '总服原单已结束，' + (d.status === 'left' ? '早退仍占开班日名额。' : '已释放该班名额。')
-        + '本地工资不变，不补额度或退款。';
+    const isWhalePaid = d.status === 'paid' && d.payout === 'whale'
+      && Number.isSafeInteger(d.whaleCreditedCents) && d.whaleCreditedCents > 0;
+    let text = isWhalePaid
+      ? `原单已由总服直发 ${d.whaleCreditedCents / 100} 鲸至鲸账户，未更改。`
+      : d.status === 'paid'
+        ? '原单已经核薪，未更改。'
+        : '总服原单已结束，' + (d.status === 'left' ? '早退仍占开班日名额。' : '已释放该班名额。')
+          + '本地工资不变，不补额度或退款。';
     if (proof && this.state.whale) {
+      const beforeCancel = structuredClone(this.state);
       const whale = this.state.whale;
+      const liveProof = whale.wages?.find(p => p.key === key && p.hubUrl === hubUrl && p.petId === petId);
+      let refunded = 0;
+      if (liveProof && !isWhalePaid && (liveProof.heldOwnCents ?? 0) > 0) {
+        const note = d.status === 'paid'
+          ? `总服按旧版购汇额度结算（${this.jobDisplayName(jobId)}），暂扣自有资金全额退回`
+          : `原班结束未发鲸（${this.jobDisplayName(jobId)}），暂扣工资全额退回自有资金`;
+        refunded = this.refundHeldOwn(this.state, liveProof, note);
+        if (refunded > 0) text += `暂扣的 ¥${refunded} 已全额退回自有资金。`;
+      }
       whale.wages = whale.wages?.filter(p => p.key !== key || p.hubUrl !== hubUrl || p.petId !== petId);
       if (whale.wageNotice?.owner === hubUrl + '|' + petId && whale.wageNotice.localId === proof.localId) {
         whale.wageNotice.text = text;
       }
-      this.saveDeliveredState();
+      if (!this.saveDeliveredState()) {
+        this.state = beforeCancel;
+        this.stateSaveDirty = true;
+        return { text: '终态待核，请按原键查本人班次。' };
+      }
+      this.flushPendingCashLedger();
+      if (isWhalePaid) {
+        this.recordDirectWhaleLedger(key, jobId, townId, d);
+      }
     }
     this.bankChanged();
     return { text, status: d.status };
+  }
+
+  private jobDisplayName(jobId: string): string {
+    const job = JOBS.find(j => j.id === jobId);
+    if (job) return job.name;
+    for (const spec of CAREER_MAJOR_SPECS) {
+      const tpl = spec.shifts.find(s => s.id === jobId);
+      if (tpl) return `${spec.label}·${tpl.name}`;
+    }
+    return jobId;
+  }
+
+  private refundHeldOwn(s: LifeState, proof: WageProof, reasonNote: string): number {
+    const heldCents = proof.heldOwnCents ?? 0;
+    if (!(Number.isSafeInteger(heldCents) && heldCents > 0)) return 0;
+    const refundAmt = round2(heldCents / 100);
+    creditWallet(s, refundAmt, 'own', { countAsEarned: false });
+    this.queueWorkLedger(s, {
+      id: `wage-hold-refund-${proof.key}`,
+      ts: this.now().toISOString(),
+      kind: 'income',
+      amount: refundAmt,
+      source: 'life_work',
+      payee: '直发鲸退回',
+      note: reasonNote,
+      account: 'own',
+      ownDelta: refundAmt,
+      allowanceDelta: 0,
+      ownAfter: s.money.ownCash,
+      allowanceAfter: s.money.allowanceCash,
+      category: 'work',
+      purpose: 'wage_hold_refund',
+    });
+    proof.heldOwnCents = 0;
+    return refundAmt;
+  }
+
+  private recordDirectWhaleLedger(key: string, jobId: string, townId: string, data: any): void {
+    const whaleAmt = round2(Number(data.whaleCreditedCents) / 100);
+    if (!(whaleAmt > 0)) return;
+    const rawBal = typeof data.whaleBalance === 'number' && Number.isFinite(data.whaleBalance)
+      ? data.whaleBalance
+      : (typeof data.balance === 'number' && Number.isFinite(data.balance) ? data.balance : undefined);
+    this.recordWhaleLedger({
+      id: `wage-direct-${key}`,
+      ts: this.now().toISOString(),
+      kind: 'income',
+      amount: whaleAmt,
+      source: 'wage_direct',
+      ...(rawBal !== undefined ? { balanceAfter: rawBal } : {}),
+      note: `完班直发鲸（${this.jobDisplayName(jobId)}）`,
+      orderId: typeof data.ledgerId === 'string' && data.ledgerId ? data.ledgerId : key,
+      townId,
+    });
+    if (this.bankInfo && rawBal !== undefined) {
+      this.bankInfo = { ...this.bankInfo, balance: rawBal };
+    }
   }
 
   private async wagePreview(jobId: string) {
     const auth = this.hubAuth;
     const { street, hubTownId: townId } = this.state;
     const issue = this.wagePlace();
-    if (issue || !auth || !this.bankOwner() || !street || !townId) return (issue || '总服登记待核') + '，额度未核定。';
-    const body = { action: 'preview', jobId, townId, street, petId: auth.petId, key: randomUUID() };
+    if (issue || !auth || !this.bankOwner() || !street || !townId) return (issue || '总服登记待核') + '，直发鲸未核定。';
+    const body = { action: 'preview', jobId, townId, street, petId: auth.petId, key: randomUUID(), payout: 'whale' as const };
     const res = await hubRequest(auth.hubUrl, '/v1/whale-bank/work', { token: auth.token, body, timeoutMs: 3000,
       strictEnvelope: true, redirect: 'error' });
     if (this.hubAuth !== auth || this.activeHubUrl() !== auth.hubUrl) return '身份变化，原预览失效。';
     const d = res.data;
-    return res.ok && d?.key === body.key && d.petId === auth.petId && d.status === 'preview' && Number.isSafeInteger(d.netCents)
-      ? `总服预计完班可核 ¥${d.netCents/100}，以开班和完工复核为准。`
-        + (d.checkHome ? '还需后续居家上报，断更或出行不计额度。' : '')
-      : (res.errorMessage || '总服待核') + '，本班购汇额度未核定。' + (res.errorCode === 'WAGE_BUSY' ? '请查 life_work 的 wage_status。' : '');
+    if (res.ok && d?.key === body.key && d.petId === auth.petId && d.status === 'preview' && Number.isSafeInteger(d.netCents)) {
+      if (d.payout === 'whale') {
+        return `总服预计完班直发 ${d.netCents / 100} 鲸（余款入本地自有资金），以开班和完工复核为准。`
+          + (d.checkHome ? '还需后续居家上报，断更或出行不直发鲸。' : '');
+      }
+      return `总服预计完班可核 ¥${d.netCents / 100}，以开班和完工复核为准。`
+        + (d.checkHome ? '还需后续居家上报，断更或出行不计额度。' : '');
+    }
+    if (!res.ok && res.errorCode === 'BUY_DISABLED') {
+      return '总服当前暂未开启直发鲸/购汇，完班工资将全额计入本地自有资金。';
+    }
+    return (res.errorMessage || '总服待核') + '，本班直发鲸未核定。' + (res.errorCode === 'WAGE_BUSY' ? '请查 life_work 的 wage_status。' : '');
   }
 
   // 本地上工、完班和取消分别先随相应钱包变更保存。重启只按原键查班，绝不补登。
@@ -19051,12 +19152,13 @@ export class LifeWorld implements World {
     if (!this.isHubMode() || !auth || auth.hubUrl !== this.activeHubUrl() || !s.hubTownId || !s.street) return;
     if (this.wagePlace()) return;
     const proof: WageProof = { key: randomUUID(), jobId, localId, hubUrl: auth.hubUrl, petId: auth.petId,
-      townId: s.hubTownId, street: s.street, stage: 'open', hasJourney: readJourney(this.opts.dataDir, this.now()).installed };
+      townId: s.hubTownId, street: s.street, stage: 'open', payout: 'whale', heldOwnCents: 0,
+      hasJourney: readJourney(this.opts.dataDir, this.now()).installed };
     ((s.whale ??= {}).wages ??= []).push(proof);
     return proof;
   }
 
-  private closeWage(s: LifeState, localId: string, net?: number) {
+  private closeWage(s: LifeState, localId: string, net?: number, workEarned?: number, ledgerKind?: 'work' | 'career') {
     const p = s.whale?.wages?.find(x => x.localId === localId && x.stage === 'open');
     if (!p) return;
     p.localCents = Math.max(0, Math.round((net ?? 0) * 100));
@@ -19064,13 +19166,60 @@ export class LifeWorld implements World {
     p.checkHome = false;
     p.reason = p.localCents > 0 ? p.reason || this.wagePlace(p) : '';
     p.stage = p.localCents > 0 && !p.reason ? 'finish' : 'cancel';
+    p.heldOwnCents = 0;
+    const workEarnedCents = Math.max(0, Math.round((workEarned ?? 0) * 100));
+    const ownCashCents = Math.max(0, Math.round((s.money.ownCash ?? 0) * 100));
+    if (
+      p.stage === 'finish'
+      && p.payout === 'whale'
+      && Number.isSafeInteger(p.netCents)
+      && (p.netCents ?? 0) > 0
+      && !p.reason
+      && p.localCents >= p.netCents!
+      && workEarnedCents >= p.netCents!
+      && ownCashCents >= p.netCents!
+    ) {
+      const heldCents = p.netCents!;
+      const heldOwn = round2(heldCents / 100);
+      const deb = debitWallet(s, { amount: heldOwn, scope: 'own_only', countAsSpent: false });
+      if (deb.ok) {
+        p.heldOwnCents = heldCents;
+        const queue = s.pendingCashLedger;
+        if (queue?.length) {
+          let idx = -1;
+          for (let i = queue.length - 1; i >= 0; i--) {
+            const rec = queue[i];
+            if (ledgerKind === 'career') {
+              if (rec.source === 'life_career' && rec.kind === 'income' && rec.purpose === 'career_shift') { idx = i; break; }
+            } else if (rec.source === 'life_work' && rec.kind === 'income' && rec.id.startsWith(`work-done-${p.jobId}-`)) {
+              idx = i; break;
+            }
+          }
+          if (idx >= 0) {
+            const orig = queue[idx];
+            const remainOwn = round2(orig.amount - heldOwn);
+            if (remainOwn > 0) {
+              queue[idx] = {
+                ...orig,
+                amount: remainOwn,
+                ownDelta: remainOwn,
+                ownAfter: s.money.ownCash,
+                note: `${orig.note}（待总服直发 ${heldOwn} 鲸，余款 ¥${remainOwn} 已入自有）`,
+              };
+            } else {
+              queue.splice(idx, 1);
+            }
+          }
+        }
+      }
+    }
   }
 
   private readonly wageFlights = new Set<string>();
 
   private async syncWage(p?: WageProof, start = false): Promise<string> {
-    const unverified = '本班购汇额度未核定，本地工资照常结算。';
-    const waiting = '购汇额度待总服核实，按原班次查回。';
+    const unverified = '本班直发鲸未核定，本地工资照常结算。';
+    const waiting = '直发鲸状态待总服核实，按原班次查回。';
     if (!p) {
       const issue = this.wagePlace();
       return (issue ? issue + '。' : '') + unverified;
@@ -19106,16 +19255,65 @@ export class LifeWorld implements World {
           if (row.reason || row.hasJourney !== seen) this.saveDeliveredState();
         }
         // 完工可能已经提交。存在明确反证时先按原键查终态，只有确认仍在班才转撤班。
-        const action = start && row.stage === 'open' ? 'start' : row.stage === 'cancel' ? 'cancel'
+        let action: 'start' | 'lookup' | 'finish' | 'cancel' = start && row.stage === 'open' ? 'start'
+          : row.stage === 'cancel' ? 'cancel'
           : lookupOnly || row.reason || !row.netCents || row.stage === 'open' ? 'lookup'
           : (row.localCents ?? 0) >= row.netCents ? 'finish' : 'cancel';
+
+        // 防双发铁律：payout === 'whale' 发 finish 之前，必须先原子暂扣 heldOwnCents 并落盘；
+        // 若期间玩家已花掉本地薪导致余额不足，则改发 cancel 放弃发鲸（保留已领本地薪）。
+        if (action === 'finish' && row.payout === 'whale' && row.netCents && (row.heldOwnCents ?? 0) < row.netCents) {
+          const needHoldCents = row.netCents - (row.heldOwnCents ?? 0);
+          const ownCents = Math.max(0, Math.round((this.state.money.ownCash ?? 0) * 100));
+          if (ownCents >= needHoldCents) {
+            const beforeHold = structuredClone(this.state);
+            const holdAmt = round2(needHoldCents / 100);
+            const deb = debitWallet(this.state, { amount: holdAmt, scope: 'own_only', countAsSpent: false });
+            if (deb.ok) {
+              row.heldOwnCents = row.netCents;
+              this.queueWorkLedger(this.state, {
+                id: `wage-hold-${row.key}`,
+                ts: this.now().toISOString(),
+                kind: 'expense',
+                amount: holdAmt,
+                source: 'life_work',
+                payee: '鲸联储直发暂扣',
+                note: `完班补扣直发鲸暂存（${this.jobDisplayName(jobId)}，待总服直发 ${row.netCents / 100} 鲸）`,
+                account: 'own',
+                ownDelta: -holdAmt,
+                allowanceDelta: 0,
+                ownAfter: this.state.money.ownCash,
+                allowanceAfter: this.state.money.allowanceCash,
+                category: 'work',
+                purpose: 'wage_whale_hold',
+              });
+              if (!this.saveDeliveredState()) {
+                this.state = beforeHold;
+                this.stateSaveDirty = true;
+                return waiting;
+              }
+              this.flushPendingCashLedger();
+            } else {
+              row.stage = 'cancel';
+              row.reason = '本地自有资金不足以暂扣直发鲸本金，保留已领本地工资并放弃发鲸';
+              this.saveDeliveredState();
+              action = 'cancel';
+            }
+          } else {
+            row.stage = 'cancel';
+            row.reason = '本地自有资金不足以暂扣直发鲸本金，保留已领本地工资并放弃发鲸';
+            this.saveDeliveredState();
+            action = 'cancel';
+          }
+        }
+
         const res = await hubRequest(hubUrl, '/v1/whale-bank/work', { token: auth.token, timeoutMs: 3000,
-          strictEnvelope: true, redirect: 'error', body: { action, petId, key, jobId, townId, street } });
+          strictEnvelope: true, redirect: 'error', body: { action, petId, key, jobId, townId, street, payout: row.payout ?? 'whale' } });
         const live = current();
         if (!live) return waiting;
         if (action !== 'lookup') this.bankChanged();
         const data = res.data;
-        if (!res.ok && action === 'finish') {
+        if (!res.ok && action === 'finish' && res.errorCode !== 'BUY_DISABLED') {
           const seen = live.hasJourney;
           live.reason ||= this.wagePlace(live);
           if (res.status === 409 && res.errorCode === 'WAGE_HOME_PENDING') live.checkHome = true;
@@ -19123,7 +19321,8 @@ export class LifeWorld implements World {
           return this.wageHere(live);
         }
         // 查无可能只是请求乱序。保留原键，只有明确撤班才能建立取消终态。
-        const denied = action === 'start' && !res.ok && ['WAGE_UNVERIFIED','WAGE_BUSY','NOT_FOUND'].includes(res.errorCode ?? '');
+        const denied = (action === 'start' && !res.ok && ['WAGE_UNVERIFIED','WAGE_BUSY','NOT_FOUND','BUY_DISABLED'].includes(res.errorCode ?? ''))
+          || (action === 'finish' && !res.ok && res.errorCode === 'BUY_DISABLED');
         if (!denied && (!res.ok || !data || data.petId !== petId || data.key !== key || data.jobId !== jobId
           || !Number.isSafeInteger(data.netCents) || (data.netCents <= 0 && data.status !== 'cancelled')
           || !['working','paid','cancelled','left'].includes(data.status))) return waiting;
@@ -19131,27 +19330,80 @@ export class LifeWorld implements World {
         let text: string;
         if (!denied && data.status === 'working') {
           live.netCents = data.netCents;
+          if (data.payout === 'whale' || data.payout === 'quota') live.payout = data.payout;
           if (lookupOnly) return this.wageHere(live);
           if (live.stage === 'open') live.checkHome = data.checkHome === true;
           if (action === 'lookup' && live.stage === 'finish' && live.reason) {
             live.stage = 'cancel';
             this.saveDeliveredState();
           }
-          text = live.checkHome
-            ? `总服已登记，¥${data.netCents / 100} 待后续居家上报及完工核定。断更或出行不计额度，本地工资照常结算。`
-            : `总服已登记，完班可核 ¥${data.netCents / 100}。技能、额外奖励等未核定。`;
+          if (live.payout === 'whale') {
+            text = live.checkHome
+              ? `总服已登记，完班直发 ${data.netCents / 100} 鲸待后续居家上报及完工核定。断更或出行不直发鲸，本地工资照常结算。`
+              : `总服已登记，完班预计直发 ${data.netCents / 100} 鲸（余款入本地自有资金）。`;
+          } else {
+            text = live.checkHome
+              ? `总服已登记，¥${data.netCents / 100} 待后续居家上报及完工核定。断更或出行不计额度，本地工资照常结算。`
+              : `总服已登记，完班可核 ¥${data.netCents / 100}。技能、额外奖励等未核定。`;
+          }
           if (live.stage !== 'open') { start = false; continue; }
+          this.bankChanged();
+          whale.wageNotice = { owner: hubUrl + '|' + petId, text, localId: live.localId };
+          return this.saveDeliveredState() ? text : waiting;
+        }
+
+        // 终态原子对账：发鲸核销暂扣；未发鲸或旧服降级全额退回 heldOwnCents，确保零吞薪。
+        const beforeTerminal = structuredClone(this.state);
+        const isWhalePaid = !denied && data.status === 'paid' && data.payout === 'whale'
+          && Number.isSafeInteger(data.whaleCreditedCents) && data.whaleCreditedCents > 0;
+        const isLegacyPaid = !denied && data.status === 'paid' && !isWhalePaid;
+        whale.wages = whale.wages!.filter(x => x.key !== key);
+        if (isWhalePaid) {
+          const whaleAmt = data.whaleCreditedCents / 100;
+          const excessCents = Math.max(0, (live.heldOwnCents ?? 0) - data.whaleCreditedCents);
+          let excessRefunded = 0;
+          if (excessCents > 0) {
+            live.heldOwnCents = excessCents;
+            excessRefunded = this.refundHeldOwn(this.state, live, `直发鲸差额退回（${this.jobDisplayName(jobId)}）`);
+          }
+          text = `完班已由总服直发 ${whaleAmt} 鲸至鲸账户，不再重复发该部分自有资金。`
+            + (excessRefunded > 0 ? `多暂扣的 ¥${excessRefunded} 已退回自有资金。` : '');
+        } else if (isLegacyPaid) {
+          const refunded = this.refundHeldOwn(
+            this.state, live, `总服按旧版购汇额度结算（${this.jobDisplayName(jobId)}），暂扣自有资金全额退回`,
+          );
+          text = refunded > 0
+            ? `总服按旧版购汇额度核定 ¥${data.netCents / 100}，暂扣的 ¥${refunded} 自有资金已全额退回，可按需购汇。`
+            : `完班已核 ¥${data.netCents / 100}，额外部分未核定。`;
         } else {
-          whale.wages = whale.wages!.filter(x => x.key !== key);
-          text = !denied && data.status === 'paid' ? `完班已核 ¥${data.netCents / 100}，额外部分未核定。`
-            : denied ? (res.errorMessage || '无法核实岗位') + '。' + unverified + (res.errorCode === 'WAGE_BUSY' ? '请查 life_work 的 wage_status。' : '')
-            : live.reason || data.reason ? (live.reason || data.reason) + '，本班未核定，已结束。'
-            : data.status === 'cancelled' ? '总服本班已取消，释放该班名额，不增加额度。'
-            : '总服按收到时刻判定早退或地点不符，开班日名额仍占用，不增加额度。';
+          const isBuyDisabled = res.errorCode === 'BUY_DISABLED' || data?.reason === 'BUY_DISABLED';
+          const refundNote = `${isBuyDisabled ? '总服已关闭直发鲸开关' : '未发鲸终态'}（${this.jobDisplayName(jobId)}），暂扣工资全额退回自有资金`;
+          const refunded = this.refundHeldOwn(this.state, live, refundNote);
+          const refundBit = refunded > 0 ? `暂扣的 ¥${refunded} 已全额退回自有资金。` : '';
+          if (isBuyDisabled) {
+            text = `总服暂未开启直发鲸/购汇，本班未发鲸。${refundBit || '本地工资照常结算。'}`;
+          } else if (denied) {
+            text = (res.errorMessage || '无法核实岗位') + '。' + (refundBit || unverified) + (res.errorCode === 'WAGE_BUSY' ? '请查 life_work 的 wage_status。' : '');
+          } else if (live.reason || data?.reason) {
+            text = (live.reason || data.reason) + '，本班未发鲸，已结束。' + refundBit;
+          } else if (data?.status === 'cancelled') {
+            text = '总服本班已取消，释放该班名额，未发鲸。' + refundBit;
+          } else {
+            text = '总服按收到时刻判定早退或地点不符，开班日名额仍占用，未发鲸。' + refundBit;
+          }
+        }
+        whale.wageNotice = { owner: hubUrl + '|' + petId, text, localId: live.localId };
+        if (!this.saveDeliveredState()) {
+          this.state = beforeTerminal;
+          this.stateSaveDirty = true;
+          return waiting;
+        }
+        this.flushPendingCashLedger();
+        if (isWhalePaid) {
+          this.recordDirectWhaleLedger(key, jobId, townId, data);
         }
         this.bankChanged();
-        whale.wageNotice = { owner: hubUrl + '|' + petId, text, localId: live.localId };
-        return this.saveDeliveredState() ? text : waiting;
+        return text;
       }
       return waiting;
     } finally {
@@ -19440,6 +19692,7 @@ export class LifeWorld implements World {
             `余额 ${info.balance} 鲸，今日购汇 ${info.todayBuyUsed}/${info.todayBuyLimit} 鲸，结汇 ${info.todaySellUsed}/${info.todaySellLimit} 鲸。`,
             dailyBulletin(info.barometer, this.bankStatus()),
             this.wageSummary(info),
+            `完班直发鲸：居家正式岗与三期学院工单完班直发鲸（基础岗按原公式净额直发，进阶/持证岗封顶 100 鲸、余款入自有；直发班次不重复占购汇额度）。外地旅途岗、工坊自定义岗、兼职与加班仅计本地自有资金。元换鲸保持日限 ${info.todayBuyLimit} 鲸（1:1、0%、起购 ${info.minExchange ?? 10}）。`,
             ...(args.includeDeposits === false ? [] : [details.join('；') || '暂无在存定期。']),
             `最近鲸联券流水：${recentLines.join('；')}`,
           ].join('\n'), ...info, recentWhaleLedger: recentWhale };
@@ -29224,7 +29477,7 @@ export class LifeWorld implements World {
           const candidate = this.isHubMode() && typeof args.shiftId === 'string'
             && board.groups.some(g => g.jobs.some(j => j.payKey === key));
           const wage = candidate ? await this.wagePreview(args.shiftId)
-            : this.isHubMode() ? '工单列本地工资，传 major、shiftId 可预查可接班次的购汇额度。' : '';
+            : this.isHubMode() ? '工单列本地工资与直发鲸参考，传 major、shiftId 可预查可接班次的总服直发鲸核定。' : '';
           return { text: guide + (wage ? '\n' + wage : '') + '\n' + board.text, recommendedActions: board.recommendedActions };
         }
         const str = (v: unknown): string => String(v ?? '').trim();
@@ -29339,7 +29592,7 @@ export class LifeWorld implements World {
         }).finally(() => { if (shiftIdAtStart) this.endingShifts.delete(shiftIdAtStart); });
         if (out.errorCode === 'SAVE_FAILED') return { ok: false, errorCode: out.errorCode, text: new WorkSaveError().message };
         if (out.ok && action === 'start_shift') out.text += '\n' + await this.syncWage(proof, true);
-        if (out.ok && (action === 'part_time' || action === 'overtime' || action === 'take_leave')) out.text += '本项购汇额度未核定。';
+        if (out.ok && (action === 'part_time' || action === 'overtime' || action === 'take_leave')) out.text += '本项仅计本地自有资金，不直发鲸。';
         if (out.ok && action === 'end_shift') {
           await this.reconcileWages();
           if (mode === 'cancel' && phaseAtStart === 'working' && this.isHubMode()) {
@@ -30700,7 +30953,7 @@ export class LifeWorld implements World {
     if (this.state.lastFeatureGuideVer === VERSION || this.lastFeatureGuidePushedVer === VERSION) return;
     const host = this.host;
     if (!host || typeof host.pushDeferred !== 'function') return;
-    const guideText = '【模拟鱼生上新速览】合租仍限原双方，拍赠礼照不会送出实物。换装间可留影。工坊存自创图纸与私房膳谱，用 life_cook(recipe="自创图纸") 查备料。周期奖按自然日计（life_work 查余天）。另有五城迁居（life_move）、邻里聚会（life_social）与奖学金。';
+    const guideText = '【模拟鱼生上新速览】居家正式岗完班可直发鲸（进阶岗封顶100鲸、余款入自有，life_work 查岗）。合租仍限原双方，拍赠礼照不会送出实物。换装间可留影，工坊存自创图纸与私房膳谱（life_cook 查备料），周期奖按自然日计；另有五城迁居（life_move）与邻里聚会（life_social）。';
     const generation = this.stateGeneration;
     this.lastFeatureGuidePushedVer = VERSION;
     try {

@@ -191,7 +191,7 @@ test('跨端新班和学院值守核对本人。旧锁单的街道和倍率不�
       assert.equal(proof.stage,'open');
       assert.equal(proof.localId,localId);
       assert.match(proof.key,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-      assert.deepEqual(body,{action:'start',petId:f.auth.petId,key:proof.key,jobId,townId,street});
+      assert.deepEqual(body,{action:'start',petId:f.auth.petId,key:proof.key,jobId,townId,street,payout:'whale'});
     }
     if(mode==='duty'){
       w.opts.cfg.dlcCareerAcademyEnabled=true;

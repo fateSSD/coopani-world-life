@@ -19,7 +19,7 @@ import {
 import type { CareerActionResult } from './dlc-career-school.ts';
 import { CRITICAL, LOW, applyControlledCareerGrowth, busyRefusal, careerWorkDecay, computeEffectivePassives, isBusy, payrollReviewText, type AdvanceExt, type LifeState, type SkillDomain } from './state.ts';
 import { creditWallet, debitWallet } from './wallet.ts';
-import { formatShiftPay, splitShiftPay } from './jobs.ts';
+import { directWhaleForCareerShift, formatShiftPay, splitShiftPay, type DirectWhaleInfo } from './jobs.ts';
 
 const MIN_MS = 60_000;
 const HOUR_MS = 60 * MIN_MS;
@@ -1151,7 +1151,7 @@ export function startCareerPartTime(state: LifeState, offerId: string, now: Date
 /* 预计算看板与动态摘要（纯中文）                                       */
 /* ------------------------------------------------------------------ */
 
-interface BoardRow { payKey?:string; expectedNet?:number; name: string; text: string; risk: boolean; blocked: string }
+interface BoardRow { payKey?:string; expectedNet?:number; name: string; text: string; risk: boolean; blocked: string; directWhale?: DirectWhaleInfo }
 
 export interface CareerBoard {
   text: string;
@@ -1243,13 +1243,14 @@ export function buildCareerBoard(state: LifeState, now: Date, opts: CareerOption
       const blocked = quote.blocked || (opts.payPending ? '工资待核价' : '');
       const text = opts.payPending ? work.text+' · 垫料 ¥'+tpl.materialCost : quote.text;
       const name = `${tiers[tpl.tier]}${tpl.tier === 'typical' || tpl.tier === 'core' ? modes[tpl.mode] : ''} · ${tpl.name}`;
-      lines.push(`  ${tpl.id} ${name}：${text} · ${blocked || '可接'}`);
+      const directWhale = directWhaleForCareerShift(tpl.id, tpl.basePay, tpl.materialCost);
+      lines.push(`  ${tpl.id} ${name}：${text} · ${directWhale.badge} · ${blocked || '可接'}`);
       if (!blocked && work.risk) risky = true;
       if (!blocked && !work.risk && net / work.minutes > bestHourly) {
         bestHourly = net / work.minutes;
         openShift = `「${tpl.name}」（${work.minutes} 分钟，下班约余 ${round1(work.remaining)}，预计净得 ¥${net}）`;
       }
-      return { name, text, blocked, risk: work.risk,
+      return { name, text, blocked, risk: work.risk, directWhale,
         ...(!blocked ? {payKey:'shift:'+spec.id+':'+tpl.id, expectedNet:net} : {}) };
     });
     const tools = CAREER_TOOLS.filter(t => t.major === spec.id).map(t => {
@@ -1294,15 +1295,16 @@ export function buildCareerBoard(state: LifeState, now: Date, opts: CareerOption
 
   const offers = careerPartTimeBoard(today);
   const left = partTimeLeft(state, c, today);
-  lines.push(`■ 今日兼职（${c?.leave.leaveDays.includes(today) ? '带薪休整日不能接' : `今天还能接 ${left} 单`}）：`);
+  lines.push(`■ 今日兼职（仅计本地自有资金；${c?.leave.leaveDays.includes(today) ? '带薪休整日不能接' : `今天还能接 ${left} 单`}）：`);
   const partTime = offers.map(t => {
     const work = burden(state, now, t.minutes, t.energyCost, opts.ext);
     const blocked = careerBusyReason(state, now, '做兼职') ? '忙碌中' : (left <= 0 ? '今日无名额'
       : c?.partTime.dateKey === today && c.partTime.completedIds.includes(t.id) ? '今日已完成'
       : state.vitals.energy < t.energyCost ? '开工精力不足' : '');
     const text = `${work.text} · 疲劳＋${t.fatigueGain} · 净得 ¥${t.pay}`;
-    lines.push(`  ${t.id} ${t.name}：${text} · ${blocked || '可接'}`);
-    return { name: t.name, text, blocked, risk: work.risk };
+    lines.push(`  ${t.id} ${t.name}：${text} · 仅本地自有 · ${blocked || '可接'}`);
+    return { name: t.name, text, blocked, risk: work.risk,
+      directWhale: { eligible: false, capped100: false, rawNetCents: 0, netCents: 0, badge: '仅本地自有', label: '仅计本地自有资金' } };
   });
   if (tips.length < 2 && !risky && openShift) tips.push(`今天还没出工，可以考虑${openShift}。`);
   const light = partTime.find(t => !t.blocked && !t.risk);

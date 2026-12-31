@@ -1,6 +1,6 @@
 {
   "name": "coopani-world-life",
-  "version": "3.17.2",
+  "version": "3.17.3",
   "type": "module",
   "description": "模拟鱼生（需 Coopani 0.2.22+）让桌宠打工、上课、布置家园、经营小店、写日记和拍照。联机可查工资购汇额度，邀请 2 至 8 位来宾聚会。鱼鱼银行活期提现按原票和扣款流水核对。请先更新城服，再更新同一居民使用的各端鱼生。",
   "author": {
@@ -38,7 +38,7 @@
     "api": 6,
     "displayName": "模拟鱼生",
     "describe": "describe.json",
-    "webUiClient": "web/panel-3.17.2-e010eccb9d70.js",
+    "webUiClient": "web/panel-3.17.3-6694c73e79ff.js",
     "tags": [
       "companion",
       "internal-state"

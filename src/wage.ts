@@ -1,5 +1,7 @@
 import type { BankInfo } from './whale.ts';
 
+export type WagePayout = 'quota' | 'whale';
+
 export interface WageProof {
   key: string;
   hubUrl: string;
@@ -11,6 +13,10 @@ export interface WageProof {
   stage: 'open' | 'finish' | 'cancel';
   netCents?: number;
   localCents?: number;
+  /** 结算路径：'whale' 为完班直发鲸（并本地原子暂扣），'quota' 为旧版购汇额度。 */
+  payout?: WagePayout;
+  /** 完班本地原子暂扣的自有资金（分）；发鲸终态核销，未发鲸终态或旧服降级时全额退回。 */
+  heldOwnCents?: number;
   hasJourney?: boolean;
   /** 仅原班切换身份时隔离未归属的公开投影，不保存其他身份或地点。 */
   handoff?: string;
@@ -34,13 +40,17 @@ export function wageProofs(raw: unknown): WageProof[] {
     const { key, hubUrl, petId, jobId, townId, street, localId, stage } = p;
     const unchecked = stage !== 'cancel' && p.handoffChecked !== true
       && (p.handoff !== undefined || p.journeyAfter !== undefined);
+    const payout: WagePayout | undefined = p.payout === 'quota' || p.payout === 'whale' ? p.payout : undefined;
+    const heldOwnCents = nat(p.heldOwnCents) ? p.heldOwnCents : undefined;
     return [{ key, hubUrl, petId, jobId, townId, street, localId, stage,
       handoff: stage === 'open' && typeof p.handoff === 'string' && /^(out|hold|wait):([0-9a-f]{64}|missing|unknown)$/.test(p.handoff) ? p.handoff : undefined,
       handoffChecked: p.handoffChecked === true ? true as const : undefined,
       journeyAfter: p.journeyAfter === undefined ? undefined : nat(p.journeyAfter) ? p.journeyAfter : -1,
       hasJourney: p.hasJourney === true, checkHome: p.checkHome === true,
       reason: typeof p.reason === 'string' && p.reason ? p.reason : unchecked ? '旧版交接缺少切换前的旅程核验依据' : undefined,
-      netCents: nat(p.netCents) ? p.netCents : undefined, localCents: nat(p.localCents) ? p.localCents : undefined }];
+      netCents: nat(p.netCents) ? p.netCents : undefined, localCents: nat(p.localCents) ? p.localCents : undefined,
+      ...(payout ? { payout } : {}),
+      ...(heldOwnCents !== undefined ? { heldOwnCents } : {}) }];
   });
 }
 

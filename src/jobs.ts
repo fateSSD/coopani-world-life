@@ -392,6 +392,153 @@ export const JOBS: readonly JobDef[] = [
   def('gz_port_supply_lead', '湾区跨境供应链主管', 'professional', 442, 'admin', { cert: '会计证', equip: 'computer', days: 30, place: 'home', cities: ['广州'], materialCost: 22, minutes: 420, hasVariance: true, streakTag: 'focus' }),
 ];
 
+/**
+ * 与总服（llfe `services/wage-jobs.ts`）同源的 36 个基础不封顶普通岗（原 required === 0，完班直发原公式净额）。
+ * 其余 92 个居家正式普通岗单班直发封顶 100 鲸（自身无加成基础净额 < 100 时按实际基础净额计）；
+ * 7 个纯外地旅途岗（place === 'destination' 且无 cities）及工坊自定义岗仅计本地自有资金。
+ */
+export const WAGE_DIRECT_UNCAPPED_JOB_IDS: ReadonlySet<string> = new Set([
+  'porter', 'shopkeeper', 'delivery', 'flyer', 'street_photo', 'menu_copy', 'book_sorter',
+  'pharmacy_clerk', 'orchard_picker', 'lz_teahouse_boy', 'bj_alley_bookstore', 'bj_pastry_packer',
+  'darkroom_print',
+  'arts_singer_1', 'arts_singer_2', 'arts_piano_1', 'arts_piano_2',
+  'arts_guitar_1', 'arts_guitar_2', 'arts_percussion_1', 'arts_percussion_2',
+  'arts_comic_1', 'arts_comic_2', 'arts_oil_1', 'arts_oil_2',
+  'arts_ink_1', 'arts_ink_2', 'arts_digital_1', 'arts_digital_2',
+  'hz_mocap_actor', 'hz_crossborder_clerk',
+  'cd_teahouse_attendant', 'cd_snack_prep', 'cd_indie_sound_tech',
+  'gz_dimsum_runner', 'gz_flower_market_helper',
+]);
+
+/** 7 个纯外地旅途岗（place === 'destination' 且无 cities），仅计本地自有资金。 */
+export const PURE_DESTINATION_JOB_IDS: ReadonlySet<string> = new Set(
+  JOBS.filter((j) => j.place === 'destination' && !(j.cities && j.cities.length > 0)).map((j) => j.id),
+);
+
+const BUILTIN_JOB_IDS: ReadonlySet<string> = new Set(JOBS.map((j) => j.id));
+
+export interface DirectWhaleInfo {
+  eligible: boolean;
+  capped100: boolean;
+  rawNetCents: number;
+  netCents: number;
+  badge: string;
+  label: string;
+}
+
+function fmtWhaleAmount(cents: number): string {
+  const n = Math.max(0, Math.round(cents)) / 100;
+  return Number(n.toFixed(2)).toString();
+}
+
+/**
+ * 与总服（llfe `services/verified-wages.ts`）同源的普通岗完班直发鲸只读判定。
+ * 128 个居家正式普通岗可直发鲸（36 基础岗不封顶 + 92 进阶岗封顶 100 鲸，不虚增）；
+ * 7 个纯旅途岗与工坊自定义岗仅计本地自有资金。
+ */
+export function directWhaleForJob(
+  job: Pick<JobDef, 'id' | 'pay' | 'tier' | 'domain' | 'place' | 'cities' | 'equip' | 'materialCost' | 'hasVariance' | 'modId' | 'nsId'>,
+  opts?: { townBuffs?: Record<string, unknown>; streetWorkPct?: number },
+): DirectWhaleInfo {
+  const isBuiltIn = !job.modId && !job.nsId && !job.id.startsWith('mod:') && BUILTIN_JOB_IDS.has(job.id);
+  const isPureDestination = job.place === 'destination' && !(job.cities && job.cities.length > 0);
+  if (!isBuiltIn || isPureDestination) {
+    return {
+      eligible: false,
+      capped100: false,
+      rawNetCents: 0,
+      netCents: 0,
+      badge: '仅本地自有',
+      label: '仅计本地自有资金',
+    };
+  }
+  const rawPct = opts?.streetWorkPct;
+  const pct = typeof rawPct === 'number' && Number.isInteger(rawPct) && Math.abs(rawPct) <= 20 ? rawPct : 0;
+  const rawMult = (job.domain === 'driving' && isAviationJob(job))
+    ? 1
+    : (opts?.townBuffs ? Number(opts.townBuffs[`${job.domain}_pay_mult`]) : 1);
+  const mult = Number.isFinite(rawMult) && rawMult > 0 && rawMult <= 2 ? rawMult : 1;
+  const factor = 1 + pct / 100;
+  const target = Math.round(Math.max(1, Math.round(job.pay * mult)) * factor);
+  const gross = job.hasVariance ? Math.round(target * 4 / 5) : target;
+  const rent = sharedStudioRentalOf(job.equip, job.tier)?.fee ?? 0;
+  const cost = (job.materialCost ?? 0) + Math.min(rent, Math.max(0, gross - 1));
+  const rawNetCents = Math.max(0, (gross - cost) * 100);
+  const capped100 = !WAGE_DIRECT_UNCAPPED_JOB_IDS.has(job.id);
+  const netCents = capped100 ? Math.min(rawNetCents, 10000) : rawNetCents;
+  const whaleStr = fmtWhaleAmount(netCents);
+  if (!capped100) {
+    return {
+      eligible: true,
+      capped100: false,
+      rawNetCents,
+      netCents,
+      badge: `预计直发${whaleStr}鲸`,
+      label: `可直发鲸（预计直发 ${whaleStr} 鲸，余款入自有）`,
+    };
+  }
+  if (rawNetCents >= 10000) {
+    return {
+      eligible: true,
+      capped100: true,
+      rawNetCents,
+      netCents,
+      badge: '直发最高100鲸',
+      label: '完班直发最高 100 鲸，余款入自有',
+    };
+  }
+  return {
+    eligible: true,
+    capped100: true,
+    rawNetCents,
+    netCents,
+    badge: `预计直发${whaleStr}鲸`,
+    label: `完班直发约 ${whaleStr} 鲸，余款入自有`,
+  };
+}
+
+/**
+ * 与总服同源的三期学院居家工单完班直发鲸只读判定（4 专业 × 8 档 = 32 档）。
+ * `*-unlicensed-odd` 不封顶（35.74 鲸），其余 28 档封顶 100 鲸（自身净额 < 100 按自身净额计，不虚增）。
+ */
+export function directWhaleForCareerShift(shiftId: string, basePay: number, materialCost: number): DirectWhaleInfo {
+  const target = Math.round(basePay * 85);
+  const gross = Math.max(Math.round(target * 0.8), Math.round(target * 0.85));
+  const cost = Math.round(materialCost * 100);
+  const rawNetCents = Math.max(0, gross - cost);
+  const capped100 = !/-unlicensed-odd$/.test(shiftId);
+  const netCents = capped100 ? Math.min(rawNetCents, 10000) : rawNetCents;
+  const whaleStr = fmtWhaleAmount(netCents);
+  if (!capped100) {
+    return {
+      eligible: true,
+      capped100: false,
+      rawNetCents,
+      netCents,
+      badge: `预计直发${whaleStr}鲸`,
+      label: `可直发鲸（预计直发 ${whaleStr} 鲸，余款入自有）`,
+    };
+  }
+  if (rawNetCents >= 10000) {
+    return {
+      eligible: true,
+      capped100: true,
+      rawNetCents,
+      netCents,
+      badge: '直发最高100鲸',
+      label: '完班直发最高 100 鲸，余款入自有',
+    };
+  }
+  return {
+    eligible: true,
+    capped100: true,
+    rawNetCents,
+    netCents,
+    badge: `预计直发${whaleStr}鲸`,
+    label: `完班直发约 ${whaleStr} 鲸（最高 100 鲸），余款入自有`,
+  };
+}
+
 /** 航空飞行 6 岗（暂归 driving 域，不享受城邦地面驾驶 driving_pay_mult 加成）。 */
 export const AVIATION_JOB_IDS: ReadonlySet<string> = new Set([
   'light_plane_pilot',
@@ -815,6 +962,7 @@ export interface JobEligibilityItem {
   dailyPay: number;
   netPay: number;
   payPreview?: string;
+  directWhale: DirectWhaleInfo;
   cycleSummary: string;
   blockReasons: string[];
   usingSharedRental?: boolean;
@@ -1155,6 +1303,10 @@ export function evaluateJobEligibility(
 
   const domainExp = Number(state.skills?.[job.domain] ?? 0);
   const { dailyPay, netPay, payPreview } = quoteJobPay(job, domainExp, gear, journey?.townBuffs, phase === 'home' ? journey?.streetFactor : 1);
+  const streetWorkPct = phase === 'home' && typeof journey?.streetFactor === 'number' && Number.isFinite(journey.streetFactor)
+    ? Math.round((journey.streetFactor - 1) * 100)
+    : 0;
+  const directWhale = directWhaleForJob(job, phase === 'home' ? { townBuffs: journey?.townBuffs, streetWorkPct } : undefined);
   const spec = jobCycleSpecOf(job);
   let cycleSummary = '';
   if (spec) {
@@ -1180,6 +1332,7 @@ export function evaluateJobEligibility(
     dailyPay,
     netPay,
     payPreview,
+    directWhale,
     cycleSummary,
     blockReasons,
     ...(usingSharedRental && sharedRental ? { usingSharedRental: true, sharedRental } : {}),
@@ -1233,13 +1386,15 @@ export function formatJobEligibilityList(
       const mat = item.job.materialCost ? `·垫${item.job.materialCost}元` : '';
       const rent = item.usingSharedRental && item.sharedRental ? `·${item.sharedRental.venueName}日租-${item.sharedRental.fee}元` : '';
       const cyc = item.cycleSummary ? `｜${item.cycleSummary}` : '';
-      lines.push(`- ${item.job.name}（id:${item.jobId}｜基础日薪 ${item.job.pay} 元·预计达标日薪 ${item.dailyPay} 元/净 ${item.netPay} 元/${item.job.minutes}分钟${mat}${rent}${item.payPreview ? '·' + item.payPreview : ''}${cyc}）`);
+      const whaleTag = `｜${item.directWhale.badge}`;
+      lines.push(`- ${item.job.name}（id:${item.jobId}｜基础日薪 ${item.job.pay} 元·预计达标日薪 ${item.dailyPay} 元/净 ${item.netPay} 元/${item.job.minutes}分钟${mat}${rent}${item.payPreview ? '·' + item.payPreview : ''}${whaleTag}${cyc}）`);
     }
   }
   lines.push(`【暂不可接（共 ${partition.ineligible.length} 项，按日薪从高到低）】`);
   for (const item of partition.ineligible.slice(0, inelLimit)) {
     const cyc = item.cycleSummary ? `｜${item.cycleSummary}` : '';
-    lines.push(`- ${item.job.name}（id:${item.jobId}｜日薪 ${item.dailyPay} 元${cyc}）：${item.blockReasons.join('；')}`);
+    const whaleTag = `｜${item.directWhale.badge}`;
+    lines.push(`- ${item.job.name}（id:${item.jobId}｜日薪 ${item.dailyPay} 元${whaleTag}${cyc}）：${item.blockReasons.join('；')}`);
   }
   return lines.join('\n');
 }

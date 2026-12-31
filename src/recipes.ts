@@ -77,8 +77,8 @@ import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './w
 import {
   CAREER_CRAFT_META, CAREER_CRAFT_ORDER, CERTS, JOBS, TIER_LABEL,
   certEffectiveQuote, certOf, certPrepScore, certSatisfies, checkCertRequirement,
-  jobAllowedAt, jobCraftCategory, jobCycleSpecOf, normalizeCityName, quoteJobPay,
-  type CareerCraftKey, type JobDef, type JobTier,
+  directWhaleForJob, jobAllowedAt, jobCraftCategory, jobCycleSpecOf, normalizeCityName, quoteJobPay,
+  type CareerCraftKey, type DirectWhaleInfo, type JobDef, type JobTier,
 } from './jobs.ts';
 import {
   applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus,
@@ -4556,6 +4556,7 @@ export interface CareerOverview {
     basePay: number;
     pay: number;
     payPreview?: string;
+    directWhale?: DirectWhaleInfo;
     hourlyPay: number;
     minutes: number;
     energyCost?: number;
@@ -4974,6 +4975,10 @@ export function buildCareerOverview(
     const domainExp = Number(state.skills?.[j.domain] ?? 0);
     const { dailyPay: effPay, gearBonus: ownedGearBonusAmount, ownedGearBonus, netPay, payPreview, cityMult, ownedPayCompare } =
       quoteJobPay(j, domainExp, state.gear ?? [], townBuffs, phaseNow === 'home' ? buffs.streetFactor : 1);
+    const streetWorkPct = phaseNow === 'home' && typeof buffs.streetFactor === 'number' && Number.isFinite(buffs.streetFactor)
+      ? Math.round((buffs.streetFactor - 1) * 100)
+      : 0;
+    const directWhale = directWhaleForJob(j, phaseNow === 'home' ? { townBuffs, streetWorkPct } : undefined);
     const hourlyPay = Math.max(1, Math.round(effPay / Math.max(0.5, j.minutes / 60)));
     const energyCost = Math.max(1, Math.round(Number(j.load?.energy) || 1));
     const payPerEnergy = Math.round((effPay / energyCost) * 10) / 10;
@@ -5007,6 +5012,7 @@ export function buildCareerOverview(
       basePay: j.pay,
       pay: effPay,
       payPreview,
+      directWhale,
       hourlyPay,
       minutes: j.minutes,
       energyCost,

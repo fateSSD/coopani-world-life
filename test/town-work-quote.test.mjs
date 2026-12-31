@@ -62,7 +62,7 @@ function wageRequest(f,action){
   assert.equal(request.owner,true);
   const body=JSON.parse(request.body);
   assert.match(body.key,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  assert.deepEqual(body,{action,key:body.key,petId:'pet_demo',jobId:'chef_helper',townId:'demo',street:'宽窄巷子'});
+  assert.deepEqual(body,{action,key:body.key,petId:'pet_demo',jobId:'chef_helper',townId:'demo',street:'宽窄巷子',payout:'whale'});
   return {...request,body};
 }
 function started(f,pay,reads){
@@ -218,7 +218,7 @@ test('单岗额度浏览只预览，不登记、不扣料',async t=>{
 test('总服拒核只影响额度，本地仍锁价开工且不重复登记',async t=>{
   const f=await setup(t);
   f.deny=true;
-  assert.match((await f.run()).text,/购汇额度未核定，本地工资照常结算/);
+  assert.match((await f.run()).text,/直发鲸未核定，本地工资照常结算/);
   started(f,359,['/v1/core/pets/me','/v1/towns']);
   assert.equal(f.w.state.activity.workPay,359);
   assert.deepEqual(f.w.state.whale.wages,[]);
