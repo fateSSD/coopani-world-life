@@ -2669,6 +2669,7 @@ export class LifeWorld implements World {
   private townBulletin: string[] = [];
   private lastBulletinFetchMs = 0;
   private lastPartyInboxSyncMs = 0;
+  private hubInboxSyncInFlight: { key: string; promise: Promise<void> } | null = null;
   private partySettledNotifiedIds = new Set<string>();
   private lastTownFetchMs = 0;
   private townRefreshInFlight: Promise<boolean> | null = null;
@@ -5886,17 +5887,27 @@ export class LifeWorld implements World {
     return Boolean(ps.pendingHost || (ps.otherHosts && ps.otherHosts.length > 0) || ps.pendingJoin);
   }
 
-  /** 轻量级 Hub 收件箱同步（供 15 分钟重型市场同步、60 秒聚会在席轻轮询与面板 refreshParty 共用）。 */
-  private async syncHubInboxOnly(
+  /** 轻量级 Hub 收件箱同步（供 15 分钟重型市场同步、60 秒聚会在席轻轮询与面板 refreshParty 共用；按 generation+hubUrl+petId 单飞防并发重入）。 */
+  private syncHubInboxOnly(
     hubUrl: string,
     auth: HubAuthRecord,
     now: Date,
     generation: number,
   ): Promise<void> {
-    const isCurrent = () => generation === this.stateGeneration && hubUrl === this.activeHubUrl();
+    const key = `${generation}|${hubUrl}|${auth.petId}`;
+    if (this.hubInboxSyncInFlight && this.hubInboxSyncInFlight.key === key) {
+      return this.hubInboxSyncInFlight.promise;
+    }
+    const isCurrent = () =>
+      generation === this.stateGeneration
+      && !this.stateCleared
+      && hubUrl === this.activeHubUrl()
+      && this.hubAuth === auth;
+    if (!isCurrent()) return Promise.resolve();
     this.lastPartyInboxSyncMs = Date.now();
-    await hubSyncInbox(hubUrl, auth.token, { sourceExt: 'life,core', afterId: this.hubInboxCursor, limit: 50 })
-      .then(async (inboxRes) => {
+    const promise = (async () => {
+      await hubSyncInbox(hubUrl, auth.token, { sourceExt: 'life,core', afterId: this.hubInboxCursor, limit: 50 })
+        .then(async (inboxRes) => {
         if (!isCurrent() || !inboxRes.ok) return;
         const ackIds: number[] = [];
         // 未落稳的鲸联券流水事件绝不 ACK、绝不越游标（最小受阻 id 决定游标上限）。
@@ -6200,6 +6211,13 @@ export class LifeWorld implements World {
         this.bumpMarketCacheRev();
       })
       .catch(() => {});
+    })().finally(() => {
+      if (this.hubInboxSyncInFlight?.promise === promise) {
+        this.hubInboxSyncInFlight = null;
+      }
+    });
+    this.hubInboxSyncInFlight = { key, promise };
+    return promise;
   }
 
   private async refreshTownMarket(generation: number, opts?: { force?: boolean }): Promise<void> {
@@ -16319,6 +16337,8 @@ export class LifeWorld implements World {
           expiresAt: act.expiresAt ?? new Date(now.getTime() + PARTY_TTL_MS).toISOString(),
           createdAt: act.createdAt ?? now.toISOString(),
           mode: 'hub',
+          hostPetId: act.hostPetId || auth.petId,
+          hubUrl: auth.hubUrl,
           ...(inheritedKey ? { curiositySpendKey: inheritedKey } : {}),
         };
         if (inheritedKey && opts.rememberPartySpendKey) opts.rememberPartySpendKey(act.partyId, inheritedKey);
@@ -16444,6 +16464,7 @@ export class LifeWorld implements World {
         partyId: id, scope: result.scope, theme: result.theme, festivalId: result.festivalId,
         note: result.note, maxGuests: result.maxGuests, guestCount: result.guestCount,
         hostFeeOwn: ph.fee, status: 'open', mode: 'hub', canCancel: result.canCancel,
+        hostPetId: result.hostPetId || auth.petId, hubUrl: auth.hubUrl,
         createdAt: result.createdAt ?? new Date(ph.ts).toISOString(),
         expiresAt: result.expiresAt ?? new Date(ph.ts + PARTY_TTL_MS).toISOString(),
         ...(ph.curiositySpendKey ? { curiositySpendKey: ph.curiositySpendKey } : {}),
@@ -16809,22 +16830,30 @@ export class LifeWorld implements World {
               }
             } catch { /* 只读补查失败绝不影响已完成的退费 */ }
             const todaySh = this.formatShanghaiDateKey(now);
+            const activeAfter = this.state.partyState?.activeHosted;
+            if (
+              activeAfter
+              && activeAfter.status === 'open'
+              && (!activeAfter.hostPetId || activeAfter.hostPetId === auth.petId)
+              && (!activeAfter.hubUrl || activeAfter.hubUrl === auth.hubUrl)
+              && this.formatShanghaiDateKey(activeAfter.createdAt) === todaySh
+            ) {
+              const hitHm = this.formatShanghaiHm(activeAfter.createdAt) || '今日';
+              return {
+                text: `发起聚会失败（今日发起聚会已达上限：1 场/日），自有资金 ¥${fee} 已原路退回。今日唯一 1 场主办额度已用于「${activeAfter.theme}」（${hitHm} 开席，当前 ${activeAfter.guestCount}/${activeAfter.maxGuests} 位街坊），明日 00:00（北京时间）重置；今日仍可赴约参加他人聚会（每日上限 2 场）。`,
+              };
+            }
             const todayHosted = ps.history.find((h) => (
               (!h.hostPetId || h.hostPetId === auth.petId)
-              && (this.formatShanghaiDateKey(h.settledAt) === todaySh || (h.createdAt ? this.formatShanghaiDateKey(h.createdAt) === todaySh : false))
+              && (h.createdAt
+                ? this.formatShanghaiDateKey(h.createdAt) === todaySh
+                : this.formatShanghaiDateKey(h.settledAt) === todaySh)
             ));
             if (todayHosted) {
               const hitHm = this.formatShanghaiHm(todayHosted.settledAt) || '今日';
               const hitReason = partySettleReasonLabel(todayHosted);
               return {
                 text: `发起聚会失败（今日发起聚会已达上限：1 场/日），自有资金 ¥${fee} 已原路退回。今日唯一 1 场主办额度已用于「${todayHosted.theme}」（${hitHm} ${hitReason}，共 ${todayHosted.guestCount} 位街坊），明日 00:00（北京时间）重置；今日仍可赴约参加他人聚会（每日上限 2 场）。`,
-              };
-            }
-            const activeAfter = this.state.partyState?.activeHosted;
-            if (activeAfter && activeAfter.status === 'open') {
-              const hitHm = this.formatShanghaiHm(activeAfter.createdAt) || '今日';
-              return {
-                text: `发起聚会失败（今日发起聚会已达上限：1 场/日），自有资金 ¥${fee} 已原路退回。今日唯一 1 场主办额度已用于「${activeAfter.theme}」（${hitHm} 开席，当前 ${activeAfter.guestCount}/${activeAfter.maxGuests} 位街坊），明日 00:00（北京时间）重置；今日仍可赴约参加他人聚会（每日上限 2 场）。`,
               };
             }
             return {
@@ -16853,6 +16882,8 @@ export class LifeWorld implements World {
         expiresAt: res.data.expiresAt ?? new Date(now.getTime() + PARTY_TTL_MS).toISOString(),
         createdAt: res.data.createdAt ?? now.toISOString(),
         mode: 'hub',
+        hostPetId: auth.petId,
+        hubUrl: auth.hubUrl,
         ...(hostSpendKey ? { curiositySpendKey: hostSpendKey } : {}),
       };
       if (hostSpendKey) rememberPartySpendKey(res.data.partyId, hostSpendKey);
@@ -16878,15 +16909,22 @@ export class LifeWorld implements World {
       const partyId = String(args?.party_id ?? '').trim();
       if (!partyId) return { text: '请先指明要赴约的聚会 id（party_id），可先用 action="pool" 浏览开放聚会。' };
       if (!this.isHubMode()) return { text: '单机离线模式没有跨城联机聚会可加入，请用 action="host" 自行发起茶会。' };
-      if (ps.activeHosted?.mode === 'hub' && ps.activeHosted.partyId === partyId) {
+      const auth = await this.ensureHubReady(generation);
+      if (generation !== this.stateGeneration) return cleared();
+      if (!auth) return { text: 'Hub 登录状态不可用，伴手礼未扣除。' };
+      if (
+        ps.activeHosted
+        && ps.activeHosted.mode === 'hub'
+        && ps.activeHosted.partyId === partyId
+        && ps.activeHosted.status === 'open'
+        && (!ps.activeHosted.hostPetId || ps.activeHosted.hostPetId === auth.petId)
+        && (!ps.activeHosted.hubUrl || ps.activeHosted.hubUrl === auth.hubUrl)
+      ) {
         return {
           ok: false,
           text: `你就是这场聚会「${sanitizeExternalText(ps.activeHosted.theme)}」的东道主，开席起已在主位就座（不占 ${ps.activeHosted.maxGuests} 位来宾席，也无需给自己献伴手礼）；收席时照常同享整桌社交、娱乐、心情与全桌彩蛋最高加成，不用再对自己发起的席调 join。`,
         };
       }
-      const auth = await this.ensureHubReady(generation);
-      if (generation !== this.stateGeneration) return cleared();
-      if (!auth) return { text: 'Hub 登录状态不可用，伴手礼未扣除。' };
       if (ps.pendingJoin) return { text: await this.reconcilePartyJoin(auth, generation) };
       const giftQuery = String(args?.gift ?? '').trim();
       const note = String(args?.note ?? '').trim().slice(0, 160);
@@ -16932,7 +16970,7 @@ export class LifeWorld implements World {
       const eggText = String(res.data.eggResult?.text || '');
       let stage = '';
       if (res.data.settled && res.data.summary?.partyId === partyId) {
-        stage = this.acceptPartySummary(res.data.summary, partyId, now, auth.petId).stage;
+        stage = this.acceptPartySummary(res.data.summary, partyId, now, auth.petId, { proactive: false }).stage;
       } else {
         this.saveDeliveredState();
         this.emitLifeBroadcast(now);
@@ -32798,7 +32836,7 @@ export class LifeWorld implements World {
       const generation = this.stateGeneration;
       if (this.isHubMode()) {
         const auth = await this.ensureHubReady(generation);
-        if (auth && generation === this.stateGeneration && this.hubAuth === auth) {
+        if (auth && generation === this.stateGeneration && !this.stateCleared && this.hubAuth === auth && auth.hubUrl === this.activeHubUrl()) {
           const psRef = ensurePartyState(this.state);
           const keyFor = (partyId: string): string => {
             const pid = String(partyId || '').trim();
@@ -32813,8 +32851,8 @@ export class LifeWorld implements World {
             psRef.partySpendKeys = Object.fromEntries(Object.entries({ ...(psRef.partySpendKeys ?? {}), [pid]: k }).slice(-60));
           };
           try {
-            const stRes = await hubPartyStatus(this.activeHubUrl(), auth.token, 5_000);
-            if (generation === this.stateGeneration && this.hubAuth === auth && stRes.ok && stRes.data) {
+            const stRes = await hubPartyStatus(auth.hubUrl, auth.token, 5_000);
+            if (generation === this.stateGeneration && !this.stateCleared && this.hubAuth === auth && auth.hubUrl === this.activeHubUrl() && stRes.ok && stRes.data) {
               this.syncRecentPartiesFromStatus(stRes.data, auth, nowRef, {
                 silentPush: false,
                 hadPending: Boolean(psRef.pendingHost),
@@ -32823,10 +32861,10 @@ export class LifeWorld implements World {
               });
             }
           } catch { /* 手动刷新失败不抛错，保留当前状态 */ }
-          if (generation === this.stateGeneration && this.hubAuth === auth) {
-            await this.syncHubInboxOnly(this.activeHubUrl(), auth, nowRef, generation);
+          if (generation === this.stateGeneration && !this.stateCleared && this.hubAuth === auth && auth.hubUrl === this.activeHubUrl()) {
+            await this.syncHubInboxOnly(auth.hubUrl, auth, nowRef, generation);
           }
-          if (generation === this.stateGeneration) {
+          if (generation === this.stateGeneration && !this.stateCleared) {
             this.emitLifeBroadcast(nowRef);
           }
         }

@@ -552,6 +552,236 @@ test('Item 296 追加微修: 东道主自 join 本地零扣礼零请求拦截、
     const hostRes = await social.handler({ kind: 'party', action: 'host', what: '梅花煮茶', where: 'same_town', seats: 4 });
     assert.match(hostRes.text, /已扣自有资金 ¥30 发起同城异步聚会「梅花煮茶」（id:pty_host_new_1，来宾席位 4 位，你作为东道主已在主位就座（另计不占来宾席，无需再对自己场调 join，收席同享整桌收益与全桌彩蛋最高加成），24 小时开放，canEarlySettle=false，canCancel=true）/);
     assert.doesNotMatch(hostRes.text, FORBIDDEN);
+    assert.equal(ctx.world.state.partyState.activeHosted.hostPetId, 'pet_host_1');
+    assert.equal(ctx.world.state.partyState.activeHosted.hubUrl, 'https://hub.example.test');
+  } finally {
+    globalThis.fetch = prevFetch;
+    await ctx.cleanup();
+  }
+});
+
+test('Item 296 终轮盲审 R1: P1-1 syncHubInboxOnly 单飞锁并发防重入（三路并发仅 1 次 /v1/inbox/sync，shop.order_created 仅推送/记账 1 次）', async () => {
+  const ctx = mkHubWorld('2026-12-15T18:20:00+08:00');
+  const prevFetch = globalThis.fetch;
+  try {
+    await ctx.world.start(ctx.host);
+    ctx.world.state.asleepFrom = null;
+    ctx.world.state.asleepUntil = null;
+    let inboxSyncCalls = 0;
+    let ackCalls = 0;
+
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input instanceof URL ? input : input?.url ?? input));
+      if (url.pathname === '/v1/inbox/sync') {
+        inboxSyncCalls += 1;
+        await new Promise((r) => setTimeout(r, 60));
+        return jsonRes({
+          events: [{
+            id: 777,
+            eventType: 'shop.order_created',
+            refId: 'ord_777',
+            createdAt: '2026-12-15T18:19:30+08:00',
+            payload: {
+              orderId: 'ord_777',
+              buyerName: '老周',
+              shopName: '银鱼小馆',
+              itemName: '桂花拿铁',
+              qty: 1,
+              netAmount: 18,
+            },
+          }],
+          nextAfterId: 777,
+        });
+      }
+      if (url.pathname === '/v1/inbox/ack') {
+        ackCalls += 1;
+        return jsonRes({ acked: 1 });
+      }
+      if (url.pathname === '/v1/party/status') {
+        return jsonRes({ activeHosted: null, openParties: [], recentParties: [] });
+      }
+      if (url.pathname === '/v1/shops') return jsonRes({ items: [], total: 0 });
+      if (url.pathname.startsWith('/v1/market/')) return jsonRes({ listings: [], orders: [], errands: [] });
+      if (url.pathname.startsWith('/v1/mail/')) return jsonRes({ conversations: [] });
+      if (url.pathname.startsWith('/v1/towns/')) return jsonRes({ residents: [], bulletin: [] });
+      if (url.pathname.startsWith('/v1/visits/')) return jsonRes({ visits: [] });
+      return jsonRes({});
+    };
+
+    const now = new Date('2026-12-15T18:20:00+08:00');
+    const gen = ctx.world.stateGeneration;
+    await Promise.all([
+      ctx.world.syncHubInboxOnly('https://hub.example.test', ctx.world.hubAuth, now, gen),
+      ctx.world.panelInvoke('growth', 'refreshParty', []),
+      ctx.world.refreshTownMarket(gen),
+    ]);
+
+    assert.equal(inboxSyncCalls, 1, '并发触发 syncHubInboxOnly / refreshParty / refreshTownMarket 必须合并为仅 1 次 /v1/inbox/sync');
+    assert.equal(ackCalls, 1, '只应 ACK 一次');
+    const marketPushes = ctx.events.filter((e) => e.type === 'life.market' && e.text.includes('桂花拿铁'));
+    assert.equal(marketPushes.length, 1, '同批 shop.order_created 只能推送 1 次');
+    assert.equal(ctx.world.hubInboxCursor, 777);
+  } finally {
+    globalThis.fetch = prevFetch;
+    await ctx.cleanup();
+  }
+});
+
+test('Item 296 终轮盲审 R1: P2-1 换号/换服时本地旧 activeHosted 不误拦其他鱼 join，且 normalize 保留 hostPetId/hubUrl', async () => {
+  const ctx = mkHubWorld('2026-12-15T18:20:00+08:00');
+  const prevFetch = globalThis.fetch;
+  try {
+    await ctx.world.start(ctx.host);
+    const ps = ensurePartyState(ctx.world.state);
+    ps.activeHosted = {
+      partyId: 'pty_other_fish_1',
+      scope: 'same_town',
+      theme: '隔壁鱼的茶会',
+      festivalId: '',
+      note: '',
+      maxGuests: 3,
+      guestCount: 0,
+      hostFeeOwn: 30,
+      status: 'open',
+      createdAt: '2026-12-15T18:00:00+08:00',
+      expiresAt: '2026-12-16T18:00:00+08:00',
+      mode: 'hub',
+      hostPetId: 'pet_other_fish',
+      hubUrl: 'https://hub.example.test',
+    };
+    const norm = normalize(ctx.world.state, new Date('2026-12-15T18:20:00+08:00'));
+    assert.equal(norm.partyState.activeHosted.hostPetId, 'pet_other_fish');
+    assert.equal(norm.partyState.activeHosted.hubUrl, 'https://hub.example.test');
+
+    ctx.world.state.cookedDishes = [{
+      id: 'dish_other_1',
+      recipeId: 'braised_pork',
+      name: '红烧肉',
+      qty: 2,
+      suggestedPrice: 36,
+      madeAt: '2026-12-15T12:00:00+08:00',
+      expiresAt: '2026-12-18T12:00:00+08:00',
+    }];
+    let joinCalls = 0;
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input instanceof URL ? input : input?.url ?? input));
+      if (url.pathname === '/v1/party/join') {
+        joinCalls += 1;
+        return jsonRes({
+          partyId: 'pty_other_fish_1',
+          guestId: `g_${joinCalls}`,
+          guestCount: 1,
+          maxGuests: 3,
+          settled: false,
+          eggType: 'tea_toast',
+          eggResult: { outcome: 'toast', label: '茶签雅句', text: '清风煮茶' },
+        });
+      }
+      return jsonRes({});
+    };
+
+    const social = ctx.world.tools().find((t) => t.name === 'life_social');
+    // 1) 不同 hostPetId：不得本地误拦
+    const r1 = await social.handler({ kind: 'party', action: 'join', party_id: 'pty_other_fish_1', gift: '红烧肉' });
+    assert.equal(joinCalls, 1, '换号后不同 hostPetId 不应被旧 activeHosted 误拦');
+    assert.match(r1.text, /入席席位 1\/3/);
+
+    // 2) 同 hostPetId 但不同 hubUrl：不得本地误拦
+    ps.activeHosted.hostPetId = 'pet_host_1';
+    ps.activeHosted.hubUrl = 'https://other-hub.example.test';
+    const r2 = await social.handler({ kind: 'party', action: 'join', party_id: 'pty_other_fish_1', gift: '红烧肉' });
+    assert.equal(joinCalls, 2, '换服后不同 hubUrl 不应被旧 activeHosted 误拦');
+    assert.match(r2.text, /入席席位 1\/3/);
+  } finally {
+    globalThis.fetch = prevFetch;
+    await ctx.cleanup();
+  }
+});
+
+test('Item 296 终轮盲审 R1: P2-2 昨晚 23:30 开席今晨 00:30 收席的场次不在今日 429 报错中误报为今日占额场次', async () => {
+  const ctx = mkHubWorld('2026-12-16T08:00:00+08:00');
+  const prevFetch = globalThis.fetch;
+  try {
+    await ctx.world.start(ctx.host);
+    const ownBefore = ctx.world.state.money.ownCash;
+    // 昨晚 23:30 开席，今晨 00:30 收席（跨零点）
+    const crossMidnight = sampleSettledSummary(
+      'pty_yesterday_night',
+      '2026-12-15T23:30:00+08:00',
+      '2026-12-16T00:30:00+08:00',
+    );
+    crossMidnight.theme = '昨夜跨零点茶会';
+    recordPartyHistory(ctx.world.state, crossMidnight, Date.parse('2026-12-16T00:30:00+08:00'));
+
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input instanceof URL ? input : input?.url ?? input));
+      if (url.pathname === '/v1/party/host') {
+        return errRes(429, 'PARTY_HOST_DAILY_LIMIT', '今日发起聚会已达上限');
+      }
+      if (url.pathname === '/v1/party/status') {
+        return jsonRes({ activeHosted: null, openParties: [], recentParties: [] });
+      }
+      return jsonRes({});
+    };
+
+    const social = ctx.world.tools().find((t) => t.name === 'life_social');
+    const res = await social.handler({ kind: 'party', action: 'host', what: '今晨新茶会', where: 'same_town' });
+    assert.equal(ctx.world.state.money.ownCash, ownBefore, '退费必须完整');
+    assert.doesNotMatch(res.text, /昨夜跨零点茶会/, '昨晚开席今晨收席的历史场次不得误报为今日占额场次');
+    assert.match(res.text, /今日发起聚会已达上限：1 场\/日，含已满员自动收席场次/);
+    assert.match(res.text, /明日 00:00（北京时间）重置/);
+    assert.doesNotMatch(res.text, FORBIDDEN);
+  } finally {
+    globalThis.fetch = prevFetch;
+    await ctx.cleanup();
+  }
+});
+
+test('Item 296 终轮盲审 R1: P2-3 宾客 action=join 满员即刻收席时清醒空闲态不重复发主动 life.party 推送', async () => {
+  const ctx = mkHubWorld('2026-12-15T18:20:00+08:00');
+  const prevFetch = globalThis.fetch;
+  try {
+    await ctx.world.start(ctx.host);
+    ctx.world.state.asleepFrom = null;
+    ctx.world.state.asleepUntil = null;
+    ctx.world.state.activity = null;
+    ctx.world.state.cookedDishes = [{
+      id: 'dish_full_join_1',
+      recipeId: 'braised_pork',
+      name: '红烧肉',
+      qty: 1,
+      suggestedPrice: 36,
+      madeAt: '2026-12-15T12:00:00+08:00',
+      expiresAt: '2026-12-18T12:00:00+08:00',
+    }];
+
+    const fullSum = sampleSettledSummary('pty_guest_full_1', '2026-12-15T18:10:00+08:00', '2026-12-15T18:20:00+08:00');
+    fullSum.hostPetId = 'pet_other_host';
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input instanceof URL ? input : input?.url ?? input));
+      if (url.pathname === '/v1/party/join') {
+        return jsonRes({
+          partyId: 'pty_guest_full_1',
+          guestId: 'g_last',
+          guestCount: 2,
+          maxGuests: 2,
+          settled: true,
+          eggType: 'tea_toast',
+          eggResult: { outcome: 'toast', label: '茶签雅句', text: '满座生辉' },
+          summary: fullSum,
+        });
+      }
+      return jsonRes({});
+    };
+
+    const social = ctx.world.tools().find((t) => t.name === 'life_social');
+    const res = await social.handler({ kind: 'party', action: 'join', party_id: 'pty_guest_full_1', gift: '红烧肉' });
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.match(res.text, /已满员圆满收席/);
+    assert.equal(ctx.world.state.partyState.history.some((h) => h.partyId === 'pty_guest_full_1'), true);
+    assert.equal(ctx.events.filter((e) => e.type === 'life.party').length, 0, '宾客满员收席交互回执不得在清醒空闲态重复弹主动 life.party 推送');
+    assert.equal(ctx.deferred.filter((d) => d.item.type === 'life.party').length, 1, '应走延后搭车备忘而非主动打断推送');
   } finally {
     globalThis.fetch = prevFetch;
     await ctx.cleanup();
