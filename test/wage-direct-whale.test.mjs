@@ -451,6 +451,10 @@ test('2. 全部 135 普通岗（128 居家 = 36 不封顶 + 92 封顶 100，7 �
         assert.equal(info.netCents, 6786, sh.id);
         assert.equal(info.badge, '预计直发67.86鲸', sh.id);
       } else {
+        if (sh.id.endsWith('-assist-normal')) assert.equal(info.rawNetCents, 20475, sh.id);
+        else if (/-typical-(normal|duty)$/.test(sh.id)) assert.equal(info.rawNetCents, 25600, sh.id);
+        else if (/-core-(normal|duty)$/.test(sh.id)) assert.equal(info.rawNetCents, 32960, sh.id);
+        else if (sh.id.endsWith('-core-intense')) assert.equal(info.rawNetCents, 40800, sh.id);
         assert.equal(info.netCents, 10000, sh.id);
         assert.equal(info.badge, '直发最高100鲸', sh.id);
       }
@@ -807,4 +811,206 @@ test('10. 学院兼职 / 续班加班全额本地自有不扣不发，手动 can
     assert.equal(w.state.money.ownCash, 612);
     assert.equal(h.getWhale(), 50);
   }
+});
+
+test('11. [P0 回归] 存量 3.17.2 在途班次升级到 3.17.3：lookup/finish 与 cancel_record 兼容新服与旧服 .strict()，零 422 且零双发', async (t) => {
+  // 11a: 新服 + 3.17.2 存档无 payout 凭据 → lookup 省略 payout，finish 为 quota（绝不误传 whale），零 422，零双发
+  {
+    const h = createHarness(t);
+    const w = h.makeWorld();
+    await h.prepState(w, 500);
+    const legacyKey = '22222222-2222-4222-8222-222222222222';
+    const localId = '2026-12-31T01:00:00.000Z';
+    h.shifts.set(legacyKey, {
+      key: legacyKey,
+      jobId: 'porter',
+      netCents: 11200,
+      dueMs: Date.parse('2026-12-31T05:00:00Z'),
+      status: 'working',
+      payout: 'quota',
+    });
+    w.state.whale = {
+      wages: [{
+        key: legacyKey,
+        hubUrl: HUB_URL,
+        petId: PET_ID,
+        jobId: 'porter',
+        townId: TOWN_ID,
+        street: '皋兰路',
+        localId,
+        stage: 'finish',
+        localCents: 11200,
+      }],
+    };
+    w.state.money.ownCash = 612;
+    w.state.money.cash = 652;
+    w.persistState();
+
+    const origFetch = globalThis.fetch;
+    const seenWorkBodies = [];
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (String(url).endsWith('/v1/whale-bank/work') && init?.body) {
+        const b = JSON.parse(String(init.body));
+        seenWorkBodies.push(b);
+        if (b.payout === 'whale') {
+          return Response.json({ ok: false, error: { code: 'WAGE_UNVERIFIED', message: '旧档 quota 班次不得误传 whale' } }, { status: 422 });
+        }
+      }
+      return origFetch(url, init);
+    });
+
+    await h.call(w, 'life_whale_bank_info');
+    assert.deepEqual(seenWorkBodies.map((b) => b.action), ['lookup', 'finish']);
+    assert.equal(Object.hasOwn(seenWorkBodies[0], 'payout'), false, '首次 lookup 省略 payout');
+    assert.notEqual(seenWorkBodies[1].payout, 'whale', 'finish 绝不误传 whale');
+    assert.equal(w.state.whale.wages?.length ?? 0, 0, '旧档班次应正常完班核销');
+    assert.equal(w.state.money.ownCash, 612, '旧档 quota 模式不扣自有资金');
+    assert.equal(h.getWhale(), 50, '旧档 quota 模式不直发鲸，零双发');
+    assert.equal(readWhaleLedger(h.dir).length, 0);
+  }
+
+  // 11b: 未升级旧服（9695c230 Zod .strict() 拒收任意 payout 字段）+ 3.17.2 存档无 payout 凭据 → 全程省略 payout，零 422
+  {
+    const h = createHarness(t, { legacyServer: true });
+    const w = h.makeWorld();
+    await h.prepState(w, 500);
+    const legacyKey = '44444444-4444-4444-8444-444444444444';
+    h.shifts.set(legacyKey, {
+      key: legacyKey,
+      jobId: 'porter',
+      netCents: 11200,
+      dueMs: Date.parse('2026-12-31T05:00:00Z'),
+      status: 'working',
+      payout: 'quota',
+    });
+    w.state.whale = {
+      wages: [{
+        key: legacyKey,
+        hubUrl: HUB_URL,
+        petId: PET_ID,
+        jobId: 'porter',
+        townId: TOWN_ID,
+        street: '皋兰路',
+        localId: '2026-12-31T01:00:00.000Z',
+        stage: 'finish',
+        localCents: 11200,
+      }],
+    };
+    w.state.money.ownCash = 612;
+    w.state.money.cash = 652;
+    w.persistState();
+
+    const origFetch = globalThis.fetch;
+    const seenWorkBodies = [];
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (String(url).endsWith('/v1/whale-bank/work') && init?.body) {
+        const b = JSON.parse(String(init.body));
+        seenWorkBodies.push(b);
+        if (Object.hasOwn(b, 'payout')) {
+          return Response.json({ ok: false, error: { code: 'INVALID_BODY', message: '旧服 .strict() 不接受 payout 字段' } }, { status: 400 });
+        }
+      }
+      return origFetch(url, init);
+    });
+
+    await h.call(w, 'life_whale_bank_info');
+    assert.deepEqual(seenWorkBodies.map((b) => b.action), ['lookup', 'finish']);
+    assert.ok(seenWorkBodies.every((b) => !Object.hasOwn(b, 'payout')), '旧服场景 lookup 与 finish 均须省略 payout');
+    assert.equal(w.state.whale.wages?.length ?? 0, 0);
+    assert.equal(w.state.money.ownCash, 612);
+  }
+
+  // 11c: 3.17.2 遗留在途班次执行 life_work(action="cancel_record")：省略 payout，零 422 正常撤班
+  {
+    const h = createHarness(t);
+    const w = h.makeWorld();
+    await h.prepState(w, 500);
+    const legacyKey = '33333333-3333-4333-8333-333333333333';
+    h.shifts.set(legacyKey, {
+      key: legacyKey,
+      jobId: 'porter',
+      netCents: 11200,
+      dueMs: Date.parse('2026-12-31T05:00:00Z'),
+      status: 'working',
+      payout: 'quota',
+    });
+    w.state.whale = {
+      wages: [{
+        key: legacyKey,
+        hubUrl: HUB_URL,
+        petId: PET_ID,
+        jobId: 'porter',
+        townId: TOWN_ID,
+        street: '皋兰路',
+        localId: '2026-12-31T01:00:00.000Z',
+        stage: 'open',
+      }],
+    };
+    w.persistState();
+
+    const origFetch = globalThis.fetch;
+    const cancelBodies = [];
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (String(url).endsWith('/v1/whale-bank/work') && init?.body) {
+        const b = JSON.parse(String(init.body));
+        cancelBodies.push(b);
+        if (Object.hasOwn(b, 'payout')) {
+          return Response.json({ ok: false, error: { code: 'WAGE_UNVERIFIED', message: '旧档撤班不得传入 payout' } }, { status: 422 });
+        }
+      }
+      return origFetch(url, init);
+    });
+
+    const res = await h.call(w, 'life_work', { action: 'cancel_record', shift_key: legacyKey, confirm: true });
+    assert.equal(res.status, 'cancelled', res.text);
+    assert.equal(cancelBodies.length, 1);
+    assert.equal(Object.hasOwn(cancelBodies[0], 'payout'), false, '旧档 cancel_record 必须省略 payout');
+    assert.equal(w.state.whale.wages?.length ?? 0, 0);
+  }
+});
+
+test('12. [P1 回归] 非 1:1 / 非 0% 费率（netCents=10000, whaleCreditedCents=9000, heldOwnCents=10000）绝不把费差错退自有', async (t) => {
+  t.mock.method(Math, 'random', () => 0.45);
+  const h = createHarness(t);
+  const w = h.makeWorld();
+  await h.prepState(w, 500);
+
+  await h.call(w, 'life_work', { action: 'work', job_id: 'cook' });
+  const key = w.state.whale.wages[0].key;
+  h.advanceMin(360);
+
+  // 拦截 finish 回包模拟非 1:1 / 非 0% 汇率费率：本金 10000 分，折算扣费后实发 9000 鲸分（90 鲸）
+  const origFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (String(url).endsWith('/v1/whale-bank/work') && init?.body) {
+      const b = JSON.parse(String(init.body));
+      if (b.action === 'finish' && b.key === key) {
+        return Response.json({
+          ok: true,
+          data: {
+            petId: PET_ID,
+            key,
+            jobId: 'cook',
+            status: 'paid',
+            payout: 'whale',
+            netCents: 10000,
+            whaleCreditedCents: 9000,
+            whaleBalance: 140,
+            dueMs: Date.parse('2026-12-31T07:00:00Z'),
+            ledgerId: `hub-fee-${key}`,
+          },
+        });
+      }
+    }
+    return origFetch(url, init);
+  });
+
+  await w.settleBeforeTool(new Date(Date.parse('2026-12-31T07:00:00Z')));
+  // 500 + 248(passable) - 100(heldOwnCents=10000) = 648，绝不能因 whaleCreditedCents=9000 错退 ¥10 变成 658！
+  assert.equal(w.state.money.ownCash, 648, '费差 1000 分绝不能错退成自有资金');
+  assert.equal(readLedgerV2(h.dir).filter((r) => r.purpose === 'wage_hold_refund').length, 0);
+  const wLed = readWhaleLedger(h.dir);
+  assert.equal(wLed.length, 1);
+  assert.equal(wLed[0].amount, 90);
+  assert.doesNotMatch(w.state.whale.wageNotice.text, /多暂扣/);
 });

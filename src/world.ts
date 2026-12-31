@@ -19022,8 +19022,9 @@ export class LifeWorld implements World {
       return { text: '原键不符或仍在本地工作，请先核对，未操作。' };
     }
     const { jobId, townId, street } = source;
+    // 存量 3.17.2 在途班次（proof?.payout === undefined）省略 payout 字段，既兼容新服默认 'quota' 又兼容未升级旧服 Zod .strict()
     const result = await hubRequest(hubUrl, '/v1/whale-bank/work', { token, strictEnvelope: true, redirect: 'error',
-      body: { action: 'cancel', key, jobId, townId, street, petId, payout: proof?.payout ?? 'whale' } });
+      body: { action: 'cancel', key, jobId, townId, street, petId, ...(proof?.payout ? { payout: proof.payout } : {}) } });
     const d = result.data;
     if (!current() || !result.ok || d?.petId !== petId || d.key !== key || d.jobId !== jobId
       || !['cancelled','left','paid'].includes(d.status)) return { text: '终态待核，请按原键查本人班次。' };
@@ -19307,8 +19308,9 @@ export class LifeWorld implements World {
           }
         }
 
+        // 存量 3.17.2 在途凭据（row.payout === undefined）省略 payout 字段，兼容新服默认 'quota' 与未升级旧服 Zod .strict()
         const res = await hubRequest(hubUrl, '/v1/whale-bank/work', { token: auth.token, timeoutMs: 3000,
-          strictEnvelope: true, redirect: 'error', body: { action, petId, key, jobId, townId, street, payout: row.payout ?? 'whale' } });
+          strictEnvelope: true, redirect: 'error', body: { action, petId, key, jobId, townId, street, ...(row.payout ? { payout: row.payout } : {}) } });
         const live = current();
         if (!live) return waiting;
         if (action !== 'lookup') this.bankChanged();
@@ -19360,7 +19362,8 @@ export class LifeWorld implements World {
         whale.wages = whale.wages!.filter(x => x.key !== key);
         if (isWhalePaid) {
           const whaleAmt = data.whaleCreditedCents / 100;
-          const excessCents = Math.max(0, (live.heldOwnCents ?? 0) - data.whaleCreditedCents);
+          // 按人民币本金口径（heldOwnCents - netCents）核对多暂扣差额，绝不因非 1:1 / 非 0% 费率把费差错退为自有资金
+          const excessCents = Math.max(0, (live.heldOwnCents ?? 0) - data.netCents);
           let excessRefunded = 0;
           if (excessCents > 0) {
             live.heldOwnCents = excessCents;

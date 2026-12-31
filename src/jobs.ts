@@ -503,7 +503,9 @@ export function directWhaleForJob(
  */
 export function directWhaleForCareerShift(shiftId: string, basePay: number, materialCost: number): DirectWhaleInfo {
   const target = Math.round(basePay * 85);
-  const gross = Math.max(Math.round(target * 0.8), Math.round(target * 0.85));
+  // 与 Hub ACADEMY_TIERS 次品系数同源：core-* 为 0.25，typical-* 为 0.60，其余（unlicensed / assist）为 0.85
+  const defectMult = /-core-/.test(shiftId) ? 0.25 : /-typical-/.test(shiftId) ? 0.60 : 0.85;
+  const gross = Math.max(Math.round(target * 0.8), Math.round(target * defectMult));
   const cost = Math.round(materialCost * 100);
   const rawNetCents = Math.max(0, gross - cost);
   const capped100 = !/-unlicensed-odd$/.test(shiftId);
