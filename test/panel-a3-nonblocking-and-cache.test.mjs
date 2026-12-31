@@ -190,7 +190,7 @@ test('A3-1: now / home / growth / mail / career / market 默认 snapshot 瞬开�
     world.lastBulletinFetchMs = 0;
     world.lastShopsFetchMs = 0;
 
-    const kBefore = (await world.panelInvoke('career', 'snapshot', [{ passive: true, workOnly: true }]))?.workKey;
+    const kBefore = (await world.panelInvoke('career', 'snapshot', [{ passive: true }]))?.panelCacheRev;
 
     for (const p of ['now', 'home', 'growth', 'mail', 'career', 'market']) {
       const t0 = Date.now();
@@ -200,10 +200,10 @@ test('A3-1: now / home / growth / mail / career / market 默认 snapshot 瞬开�
       assert.ok(elapsed < 350, `${p} 默认 snapshot 必须瞬开非阻塞，实耗时 ${elapsed}ms（慢网络为 ${delayMs}ms）`);
     }
 
-    // 等待后台单飞刷新完成后，缓存已自动回填且被动刷新指纹 workKey 发生变化
+    // 等待后台单飞刷新完成后，缓存已自动回填且被动刷新指纹 panelCacheRev 发生变化（不再污染 workKey）
     await sleep(delayMs * 2 + 300);
-    const kAfter = (await world.panelInvoke('career', 'snapshot', [{ passive: true, workOnly: true }]))?.workKey;
-    assert.notEqual(kBefore, kAfter, '后台异步刷新完成后 workKey 必须变化驱动静默更新');
+    const kAfter = (await world.panelInvoke('career', 'snapshot', [{ passive: true }]))?.panelCacheRev;
+    assert.notEqual(kBefore, kAfter, '后台异步刷新完成后 panelCacheRev 必须变化驱动市场/小店静默更新');
 
     const passiveCareer = await world.panelInvoke('career', 'snapshot', [{ passive: true }]);
     assert.equal(passiveCareer.townShops.length, 1, '后台刷新完成后 townShops 缓存已回填');

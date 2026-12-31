@@ -17,6 +17,8 @@ export interface WageProof {
   payout?: WagePayout;
   /** 完班本地原子暂扣的自有资金（分）；发鲸终态核销，未发鲸终态或旧服降级时全额退回。 */
   heldOwnCents?: number;
+  /** 开班时已核实的本城 Journey 城市 ID 快照，用于完工时 hubTownsCache 瞬时为空的只读兜底。 */
+  journeyCityId?: string | null;
   hasJourney?: boolean;
   /** 仅原班切换身份时隔离未归属的公开投影，不保存其他身份或地点。 */
   handoff?: string;
@@ -42,6 +44,9 @@ export function wageProofs(raw: unknown): WageProof[] {
       && (p.handoff !== undefined || p.journeyAfter !== undefined);
     const payout: WagePayout | undefined = p.payout === 'quota' || p.payout === 'whale' ? p.payout : undefined;
     const heldOwnCents = nat(p.heldOwnCents) ? p.heldOwnCents : undefined;
+    const journeyCityId = p.journeyCityId === null
+      ? null
+      : (typeof p.journeyCityId === 'string' && p.journeyCityId.trim() ? p.journeyCityId.trim() : undefined);
     return [{ key, hubUrl, petId, jobId, townId, street, localId, stage,
       handoff: stage === 'open' && typeof p.handoff === 'string' && /^(out|hold|wait):([0-9a-f]{64}|missing|unknown)$/.test(p.handoff) ? p.handoff : undefined,
       handoffChecked: p.handoffChecked === true ? true as const : undefined,
@@ -50,7 +55,8 @@ export function wageProofs(raw: unknown): WageProof[] {
       reason: typeof p.reason === 'string' && p.reason ? p.reason : unchecked ? '旧版交接缺少切换前的旅程核验依据' : undefined,
       netCents: nat(p.netCents) ? p.netCents : undefined, localCents: nat(p.localCents) ? p.localCents : undefined,
       ...(payout ? { payout } : {}),
-      ...(heldOwnCents !== undefined ? { heldOwnCents } : {}) }];
+      ...(heldOwnCents !== undefined ? { heldOwnCents } : {}),
+      ...(journeyCityId !== undefined ? { journeyCityId } : {}) }];
   });
 }
 

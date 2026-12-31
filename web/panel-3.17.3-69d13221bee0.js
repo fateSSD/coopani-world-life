@@ -8340,10 +8340,6 @@ const panels = {
             el('strong', null, jbNow.what ? c.payPending ? jbNow.what+' · 新班待核价' : `${jbNow.what} · 参考日薪 ¥${jbNow.daily || 0}` : '暂无固定营生'),
             el('div', 'lf-sec lf-num', `工龄 ${jbNow.days || 0} 天 · 见识 ${c.knowledge ?? d.knowledge ?? 0} · 持证 ${ownedCerts.length}/${totalCerts}`),
           );
-          const workStamp = el('div', 'lf-sec lf-muted');
-          workStamp.setAttribute('data-work-stamp', '1');
-          workStamp.textContent = '核对于 ' + new Date(d.snapshotAtMs || Date.now()).toLocaleTimeString('zh-CN', { hour12: false });
-          heroLeft.append(workStamp);
           heroJobCard.append(heroLeft);
           if (cBuffTexts.length) {
             const cbWrap = el('div', 'lf-chips');
@@ -8355,6 +8351,14 @@ const panels = {
             heroJobCard.append(cbWrap);
           }
           if (d.job?.payrollWarning) heroJobCard.append(el('p', 'lf-note-line', d.job.payrollWarning));
+          const pdw = d.pendingDirectWhale;
+          if (pdw && pdw.count > 0 && pdw.heldOwnCents > 0) {
+            const wAmt = Math.round(pdw.totalCents || pdw.heldOwnCents) / 100;
+            const hAmt = Math.round(pdw.heldOwnCents) / 100;
+            const pdwLine = el('p', 'lf-note-line', `待总服直发 ${wAmt} 鲸 · 已暂扣本金 ¥${hAmt}（联网自动到账，未发全额退回自有）`);
+            pdwLine.setAttribute('data-pending-direct-whale', '1');
+            heroJobCard.append(pdwLine);
+          }
           if (d.job?.payPreview) heroJobCard.append(el('p', 'lf-sec lf-wage', `当班预览 · ${d.job.payPreview}`));
           const lastWork = d.ledgerView?.recent?.find(row => row.source === 'life_work' && row.kind === 'income' && row.id?.startsWith('work-done-'));
           if (lastWork) heroJobCard.append(el('p', 'lf-sec lf-wage', `最近出工 · ${lastWork.note}`));
@@ -8484,12 +8488,20 @@ const panels = {
           const warnCard = el('div', 'lf-card');
           const warnHd = el('div', 'lf-mkt-head');
           warnHd.append(el('h3', null, `执业资质、手艺与周期（共 ${jList.length || 101} 项职业）`));
+          const needTownReload = Boolean(c.payPending || d.hub?.residenceNotice);
           const rfCareerBtn = el('button', 'lf-btn sm', '刷新');
           rfCareerBtn.type = 'button';
+          if (needTownReload) {
+            rfCareerBtn.setAttribute('data-reload-town', '1');
+            rfCareerBtn.title = '重新同步城邦设定与职业档案';
+          }
           rfCareerBtn.addEventListener('click', () => {
             if (rfCareerBtn.disabled) return;
             rfCareerBtn.disabled = true;
-            ctx.invoke('snapshot').then(render).catch(refreshFailed).finally(() => { rfCareerBtn.disabled = false; });
+            const job = needTownReload
+              ? ctx.invoke('reloadTown').then(() => ctx.invoke('snapshot', [{ forceRefresh: true }]))
+              : ctx.invoke('snapshot');
+            job.then(render).catch(refreshFailed).finally(() => { rfCareerBtn.disabled = false; });
           });
           warnHd.append(rfCareerBtn);
           warnCard.append(warnHd);
@@ -11010,11 +11022,7 @@ const panels = {
           const valid = d => jobsVisible() && lastSnap === previous && d && !(d.snapshotAtMs < previous.snapshotAtMs);
           const peek = await ctx.invoke('snapshot', [{ passive: true, workOnly: true }]);
           if (!valid(peek)) return;
-          if (peek.workOnly && peek.workKey === previous.workKey) {
-            const stamp = jobsSec.querySelector?.('[data-work-stamp]');
-            if (stamp) stamp.textContent = '核对于 ' + new Date(peek.snapshotAtMs).toLocaleTimeString('zh-CN', { hour12: false });
-            return;
-          }
+          if (peek.workOnly && peek.workKey === previous.workKey) return;
           const fresh = peek.workOnly ? await ctx.invoke('snapshot', [{ passive: true }]) : peek;
           if (valid(fresh)) render(fresh);
         };
@@ -11022,11 +11030,14 @@ const panels = {
           ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(refreshFailed);
         }, {
           active: () => (subTab === 'workbenches' && studioTab === 'cooking' && !!lastSnap?.career?.festivalAtlas)
-            || (subTab === 'jobs' && !!lastSnap),
+            || (subTab === 'jobs' && !!lastSnap)
+            || ((subTab === 'stalls' || subTab === 'ad_plaza' || subTab === 'shop') && !!lastSnap),
           read: readCareer,
           failed: refreshFailed,
           sync: (fresh, current) => {
             if (subTab === 'jobs' && fresh?.workKey && current.workKey !== fresh.workKey) return render(fresh);
+            if ((subTab === 'stalls' || subTab === 'ad_plaza' || subTab === 'shop')
+              && fresh?.panelCacheRev && current.panelCacheRev !== fresh.panelCacheRev) return render(fresh);
             if (subTab === 'jobs' && current?.careerAcademySnapshot?.enabled) {
               if (!fresh?.careerAcademySnapshot || !fresh?.uiV2) return refreshFailed();
               if (!fresh.careerAcademySnapshot.enabled) return render(fresh);
