@@ -16510,7 +16510,7 @@ export class LifeWorld implements World {
       + (intent.newbieExempt ? '新手免礼。' : '已献上「' + intent.giftName + '」一份。');
   }
 
-  private async handleSocialParty(args: any = {}): Promise<{ text: string }> {
+  private async handleSocialParty(args: any = {}): Promise<{ ok?: boolean; text: string }> {
     const now = this.now();
     await this.settleBeforeTool(now);
     const generation = this.stateGeneration;
@@ -16870,7 +16870,7 @@ export class LifeWorld implements World {
       const canEarlySettle = typeof res.data.canEarlySettle === 'boolean' ? res.data.canEarlySettle : res.data.guestCount >= 1;
       const { canCancel } = partyAvailability(ps.activeHosted, now.getTime());
       return {
-        text: `已扣自有资金 ¥${fee} 发起${scope === 'global' ? '全服' : '同城'}异步聚会「${theme}」（id:${res.data.partyId}，来宾席位 ${res.data.maxGuests} 位，主办另计，24 小时开放，canEarlySettle=${canEarlySettle}，canCancel=${canCancel}）。异步挂起不占用桌宠时间，等待期间可照常打工/出门/吃饭/串门；未到期空桌经城服确认可用 cancel 取消，费用仅退原支付档。有街坊入座后可提前开席（action="settle"），满员或 24h 到期也会自动收束。`,
+        text: `已扣自有资金 ¥${fee} 发起${scope === 'global' ? '全服' : '同城'}异步聚会「${theme}」（id:${res.data.partyId}，来宾席位 ${res.data.maxGuests} 位，你作为东道主已在主位就座（另计不占来宾席，无需再对自己场调 join，收席同享整桌收益与全桌彩蛋最高加成），24 小时开放，canEarlySettle=${canEarlySettle}，canCancel=${canCancel}）。异步挂起不占用桌宠时间，等待期间可照常打工/出门/吃饭/串门；未到期空桌经城服确认可用 cancel 取消，费用仅退原支付档。有街坊入座后可提前开席（action="settle"），满员或 24h 到期也会自动收束。`,
       };
     }
 
@@ -16878,6 +16878,12 @@ export class LifeWorld implements World {
       const partyId = String(args?.party_id ?? '').trim();
       if (!partyId) return { text: '请先指明要赴约的聚会 id（party_id），可先用 action="pool" 浏览开放聚会。' };
       if (!this.isHubMode()) return { text: '单机离线模式没有跨城联机聚会可加入，请用 action="host" 自行发起茶会。' };
+      if (ps.activeHosted?.mode === 'hub' && ps.activeHosted.partyId === partyId) {
+        return {
+          ok: false,
+          text: `你就是这场聚会「${sanitizeExternalText(ps.activeHosted.theme)}」的东道主，开席起已在主位就座（不占 ${ps.activeHosted.maxGuests} 位来宾席，也无需给自己献伴手礼）；收席时照常同享整桌社交、娱乐、心情与全桌彩蛋最高加成，不用再对自己发起的席调 join。`,
+        };
+      }
       const auth = await this.ensureHubReady(generation);
       if (generation !== this.stateGeneration) return cleared();
       if (!auth) return { text: 'Hub 登录状态不可用，伴手礼未扣除。' };
@@ -16908,6 +16914,15 @@ export class LifeWorld implements World {
       if (!res.ok || res.data?.partyId !== partyId || !res.data.guestId || res.data.replayed) {
         if (!res.ok && this.refusedPartyWrite(res)) {
           pending.refused = true;
+          if (res.errorCode === 'SELF_JOIN_FORBIDDEN') {
+            return {
+              ok: false,
+              text: this.returnPartyGift(
+                pending,
+                '你就是这场聚会的东道主，开席起已在主位就座（不占来宾席，也无需给自己献伴手礼），收席时照常同享整桌社交、娱乐、心情与全桌彩蛋最高加成，无需对自己发起的席调 join',
+              ),
+            };
+          }
           return { text: this.returnPartyGift(pending, '赴约失败：' + (res.errorMessage || res.errorCode || '请求被拒')) };
         }
         return { text: await this.reconcilePartyJoin(auth, generation) };

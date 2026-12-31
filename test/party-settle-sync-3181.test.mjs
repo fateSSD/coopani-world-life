@@ -452,3 +452,108 @@ test('Item 296 P2: 概览 30 分钟过渡回执卡、refreshParty 手动同步�
     await ctx.cleanup();
   }
 });
+
+test('Item 296 追加微修: 东道主自 join 本地零扣礼零请求拦截、跨端 SELF_JOIN_FORBIDDEN 退礼兜底、host 回执主位提示', async () => {
+  const ctx = mkHubWorld('2026-12-15T18:20:00+08:00');
+  const prevFetch = globalThis.fetch;
+  try {
+    await ctx.world.start(ctx.host);
+    const social = ctx.world.tools().find((t) => t.name === 'life_social');
+
+    // 1) 本地 activeHosted 命中：零扣礼、零网络请求，直接返回 ok:false 主位人话
+    const ps = ensurePartyState(ctx.world.state);
+    ps.activeHosted = {
+      partyId: 'pty_self_host_1',
+      scope: 'same_town',
+      theme: '梅花\u0007煮茶',
+      festivalId: '',
+      note: '',
+      maxGuests: 4,
+      guestCount: 0,
+      hostFeeOwn: 30,
+      status: 'open',
+      createdAt: '2026-12-15T18:00:00+08:00',
+      expiresAt: '2026-12-16T18:00:00+08:00',
+      mode: 'hub',
+    };
+    ctx.world.state.cookedDishes = [{
+      id: 'dish_gift_1',
+      recipeId: 'braised_pork',
+      name: '红烧肉',
+      qty: 1,
+      suggestedPrice: 36,
+      madeAt: '2026-12-15T12:00:00+08:00',
+      expiresAt: '2026-12-18T12:00:00+08:00',
+    }];
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls += 1;
+      return jsonRes({});
+    };
+
+    const localSelfJoin = await social.handler({ kind: 'party', action: 'join', party_id: 'pty_self_host_1', gift: '红烧肉' });
+    assert.equal(localSelfJoin.ok, false, '本地自 join 拦截应返回 ok:false');
+    assert.equal(fetchCalls, 0, '本地自 join 拦截绝不得发出任何网络请求');
+    assert.equal(ctx.world.state.cookedDishes.length, 1);
+    assert.equal(ctx.world.state.cookedDishes[0].qty, 1, '伴手礼必须零扣除');
+    assert.equal(ps.pendingJoin, undefined);
+    assert.equal(
+      localSelfJoin.text,
+      '你就是这场聚会「梅花煮茶」的东道主，开席起已在主位就座（不占 4 位来宾席，也无需给自己献伴手礼）；收席时照常同享整桌社交、娱乐、心情与全桌彩蛋最高加成，不用再对自己发起的席调 join。',
+    );
+    assert.doesNotMatch(localSelfJoin.text, FORBIDDEN);
+
+    // 2) 跨端缓存无 activeHosted 时服务端返回 SELF_JOIN_FORBIDDEN：原样退礼并返回主位友好提示
+    ps.activeHosted = null;
+    let joinCalls = 0;
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input instanceof URL ? input : input?.url ?? input));
+      if (url.pathname === '/v1/party/join') {
+        joinCalls += 1;
+        return errRes(400, 'SELF_JOIN_FORBIDDEN', 'cannot join own party');
+      }
+      return jsonRes({});
+    };
+
+    const remoteSelfJoin = await social.handler({ kind: 'party', action: 'join', party_id: 'pty_self_host_remote', gift: '红烧肉' });
+    assert.equal(joinCalls, 1);
+    assert.equal(remoteSelfJoin.ok, false, 'SELF_JOIN_FORBIDDEN 兜底应返回 ok:false');
+    assert.equal(ctx.world.state.cookedDishes.length, 1);
+    assert.equal(ctx.world.state.cookedDishes[0].qty, 1, 'SELF_JOIN_FORBIDDEN 必须原样退回伴手礼');
+    assert.equal(ps.pendingJoin, undefined);
+    assert.match(remoteSelfJoin.text, /你就是这场聚会的东道主，开席起已在主位就座（不占来宾席，也无需给自己献伴手礼），收席时照常同享整桌社交、娱乐、心情与全桌彩蛋最高加成，无需对自己发起的席调 join/);
+    assert.match(remoteSelfJoin.text, /伴手礼未扣除/);
+    assert.doesNotMatch(remoteSelfJoin.text, FORBIDDEN);
+
+    // 3) action="host" 开席回执明确提示主位就座、不占来宾席、无需对自己场调 join 且保留关键信息
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input instanceof URL ? input : input?.url ?? input));
+      if (url.pathname === '/v1/party/host') {
+        return jsonRes({
+          partyId: 'pty_host_new_1',
+          hostPetId: 'pet_host_1',
+          scope: 'same_town',
+          theme: '梅花煮茶',
+          festivalId: '',
+          note: '',
+          maxGuests: 4,
+          guestCount: 0,
+          hostFeeOwn: 30,
+          status: 'open',
+          canCancel: true,
+          canEarlySettle: false,
+          createdAt: '2026-12-15T18:20:00+08:00',
+          expiresAt: '2026-12-16T18:20:00+08:00',
+        });
+      }
+      return jsonRes({});
+    };
+
+    const hostRes = await social.handler({ kind: 'party', action: 'host', what: '梅花煮茶', where: 'same_town', seats: 4 });
+    assert.match(hostRes.text, /已扣自有资金 ¥30 发起同城异步聚会「梅花煮茶」（id:pty_host_new_1，来宾席位 4 位，你作为东道主已在主位就座（另计不占来宾席，无需再对自己场调 join，收席同享整桌收益与全桌彩蛋最高加成），24 小时开放，canEarlySettle=false，canCancel=true）/);
+    assert.doesNotMatch(hostRes.text, FORBIDDEN);
+  } finally {
+    globalThis.fetch = prevFetch;
+    await ctx.cleanup();
+  }
+});
