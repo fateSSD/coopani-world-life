@@ -11679,6 +11679,17 @@ const panels = {
         const takePartyPhotoNow = (partyId, reshoot = false) => {
           if (partyPhotoBusyKey) return Promise.resolve();
           const key = `${partyId || ''}:${reshoot ? 'reshoot' : 'shoot'}`;
+          const prevPv = lastSnap && lastSnap.uiV2 && lastSnap.uiV2.partySummary;
+          const existingPhotoId = (() => {
+            if (!prevPv || !partyId) return '';
+            if (prevPv.activeHosted && prevPv.activeHosted.partyId === partyId && prevPv.activeHosted.photo?.id) {
+              return String(prevPv.activeHosted.photo.id);
+            }
+            const hHit = Array.isArray(prevPv.history)
+              ? prevPv.history.find((x) => x && x.partyId === partyId && x.photo?.id)
+              : null;
+            return hHit ? String(hHit.photo.id) : '';
+          })();
           partyPhotoBusyKey = key;
           partyPhotoErr = '';
           partyPhotoMsg = '';
@@ -11688,6 +11699,8 @@ const panels = {
             partyPhotoBusyKey = '';
             if (!alive || !mountGuard.isActive() || epoch !== tabEpoch) return;
             if (res && res.ok) {
+              if (existingPhotoId) photoPreviewCache.delete(existingPhotoId);
+              if (res.photo && res.photo.id) photoPreviewCache.delete(res.photo.id);
               partyPhotoMsg = res.message || (res.retaken ? '已重拍宴会合照 ✓' : '已拍下宴会合照 ✓');
               partyPhotoErr = '';
             } else {

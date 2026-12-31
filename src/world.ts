@@ -12144,7 +12144,7 @@ export class LifeWorld implements World {
     sceneOutfitOverride?: string;
   }) {
     const outfitRes = this.resolveOutfitHintWithSource(now, {
-      explicitOutfit: opts.explicitOutfit,
+      explicitOutfit: opts.explicitOutfit || opts.sceneOutfitOverride,
       inTrip: this.inJourneyTrip(this.journey),
       subject: opts.scene.subject,
       externalDirection: this.hasExternalVenueDirection(opts.shotDirection),
@@ -12970,133 +12970,168 @@ export class LifeWorld implements World {
     });
     if (!resolved.ok) return { ok: false, reason: resolved.reason };
 
-    let source = resolved.kind === 'history'
-      ? photoSourceFromHistory(resolved.history!)
-      : photoSourceFromActive(resolved.active!, this.opts.botName);
+    const holdLock = !opts.previewing;
+    if (holdLock) {
+      if (this.photoShooting) {
+        return { ok: false, reason: '上一张照片还在冲印中，请稍候再试。' };
+      }
+      this.photoShooting = true;
+    }
 
-    // 联机开放中聚会本地不含完整 guests 时，短超时只读补查实时宾客与自带菜（失败优雅降级，绝不阻断）。
-    if (resolved.kind === 'active' && resolved.active && resolved.active.mode === 'hub' && this.isHubMode()) {
-      try {
-        const auth = await this.ensureHubReady(generation);
-        if (auth && generation === this.stateGeneration && !this.stateCleared && this.hubAuth === auth && auth.hubUrl === this.activeHubUrl()) {
-          const stRes = await hubPartyStatus(auth.hubUrl, auth.token, 2_500);
-          if (generation === this.stateGeneration && !this.stateCleared && this.hubAuth === auth && auth.hubUrl === this.activeHubUrl() && stRes.ok && stRes.data) {
-            const actHit = stRes.data.activeHosted && stRes.data.activeHosted.partyId === resolved.active.partyId
-              ? stRes.data.activeHosted
-              : (Array.isArray(stRes.data.openParties) ? stRes.data.openParties.find((p) => p?.partyId === resolved.active!.partyId) : undefined);
-            if (actHit && Array.isArray(actHit.guests)) {
-              const liveGuests = actHit.guests.map((g) => ({
-                guestPetId: g.guestPetId,
-                displayName: g.displayName,
-                giftName: g.giftName,
-                newbieExempt: Boolean(g.newbieExempt),
-                eggLabel: String((g.eggResult as Record<string, unknown> | undefined)?.label || g.eggType || ''),
-              }));
-              source = photoSourceFromActive(
-                {
-                  ...resolved.active,
-                  guestCount: Math.max(resolved.active.guestCount, actHit.guestCount, liveGuests.length),
-                },
-                this.opts.botName,
-                liveGuests,
-              );
+    try {
+      let source = resolved.kind === 'history'
+        ? photoSourceFromHistory(resolved.history!)
+        : photoSourceFromActive(resolved.active!, this.opts.botName);
+
+      // 联机开放中聚会本地不含完整 guests 时，短超时只读补查实时宾客与自带菜（兼查 recentParties 防刚满员收席漏采；失败优雅降级，绝不阻断）。
+      if (resolved.kind === 'active' && resolved.active && resolved.active.mode === 'hub' && this.isHubMode()) {
+        try {
+          const auth = await this.ensureHubReady(generation);
+          if (auth && generation === this.stateGeneration && !this.stateCleared && this.hubAuth === auth && auth.hubUrl === this.activeHubUrl()) {
+            const stRes = await hubPartyStatus(auth.hubUrl, auth.token, 2_500);
+            if (generation === this.stateGeneration && !this.stateCleared && this.hubAuth === auth && auth.hubUrl === this.activeHubUrl() && stRes.ok && stRes.data) {
+              const actHit = stRes.data.activeHosted && stRes.data.activeHosted.partyId === resolved.active.partyId
+                ? stRes.data.activeHosted
+                : (Array.isArray(stRes.data.openParties) ? stRes.data.openParties.find((p) => p?.partyId === resolved.active!.partyId) : undefined);
+              if (actHit && Array.isArray(actHit.guests)) {
+                const liveGuests = actHit.guests.map((g) => ({
+                  guestPetId: g.guestPetId,
+                  displayName: g.displayName,
+                  giftName: g.giftName,
+                  newbieExempt: Boolean(g.newbieExempt),
+                  eggLabel: String((g.eggResult as Record<string, unknown> | undefined)?.label || g.eggType || ''),
+                }));
+                source = photoSourceFromActive(
+                  {
+                    ...resolved.active,
+                    guestCount: Math.max(resolved.active.guestCount, actHit.guestCount, liveGuests.length),
+                  },
+                  this.opts.botName,
+                  liveGuests,
+                );
+              } else if (Array.isArray(stRes.data.recentParties)) {
+                const recHit = stRes.data.recentParties.find((p) => p?.partyId === resolved.active!.partyId);
+                const sumObj = recHit?.summary && typeof recHit.summary === 'object'
+                  ? (recHit.summary as Record<string, unknown>)
+                  : null;
+                const rawGuests = Array.isArray(sumObj?.guests)
+                  ? (sumObj!.guests as Array<Record<string, unknown>>)
+                  : (Array.isArray(recHit?.guests) ? (recHit!.guests as unknown as Array<Record<string, unknown>>) : null);
+                if (recHit && rawGuests) {
+                  const liveGuests = rawGuests.map((g) => ({
+                    guestPetId: typeof g.guestPetId === 'string' ? g.guestPetId : undefined,
+                    displayName: String(g.displayName || '街坊'),
+                    giftName: String(g.giftName || ''),
+                    newbieExempt: Boolean(g.newbieExempt),
+                    eggLabel: String((g.eggResult as Record<string, unknown> | undefined)?.label || g.eggType || ''),
+                  }));
+                  const settledCount = Math.max(
+                    resolved.active.guestCount,
+                    Number(sumObj?.guestCount ?? recHit.guestCount ?? 0) || 0,
+                    liveGuests.length,
+                  );
+                  source = {
+                    ...photoSourceFromActive(
+                      { ...resolved.active, guestCount: settledCount },
+                      this.opts.botName,
+                      liveGuests,
+                    ),
+                    settled: recHit.status === 'settled',
+                  };
+                }
+              }
             }
           }
-        }
-      } catch { /* 短超时实时拉宾客失败，优雅降级用本地场次数据继续拍摄 */ }
-    }
-    if (generation !== this.stateGeneration || this.stateCleared) {
-      return { ok: false, reason: '拍摄期间档案已重置，宴会合照已取消。' };
-    }
-
-    const existingPhotoId = String(source.partyPhotoId ?? '').trim();
-    const oldRecord = existingPhotoId ? this.photoBook.get(existingPhotoId) : null;
-    if (!opts.previewing && !opts.reshoot && oldRecord) {
-      if (opts.pinToWall && !oldRecord.pinnedToWall) {
-        this.pinLifePhoto(oldRecord.id, true);
+        } catch { /* 短超时实时拉宾客失败，优雅降级用本地场次数据继续拍摄 */ }
       }
-      return {
-        ok: true,
-        reused: true,
-        photo: this.photoBook.get(oldRecord.id) ?? oldRecord,
-        partyId: source.partyId,
-        theme: source.theme,
+      if (generation !== this.stateGeneration || this.stateCleared) {
+        return { ok: false, reason: '拍摄期间档案已重置，宴会合照已取消。' };
+      }
+
+      const existingPhotoId = String(source.partyPhotoId ?? '').trim();
+      const oldRecord = existingPhotoId ? this.photoBook.get(existingPhotoId) : null;
+      if (!opts.previewing && !opts.reshoot && oldRecord) {
+        if (opts.pinToWall && !oldRecord.pinnedToWall) {
+          this.pinLifePhoto(oldRecord.id, true);
+        }
+        return {
+          ok: true,
+          reused: true,
+          photo: this.photoBook.get(oldRecord.id) ?? oldRecord,
+          partyId: source.partyId,
+          theme: source.theme,
+        };
+      }
+
+      const ws = this.getWorkshopCatalog();
+      const officialDishNames = new Set<string>();
+      for (const r of [...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES, ...WORKBENCH_RECIPES]) {
+        if (r?.name) officialDishNames.add(String(r.name).trim());
+      }
+      for (const sp of CITY_SPECIALTIES) {
+        if (sp?.name) officialDishNames.add(String(sp.name).trim());
+      }
+      for (const r of [...(ws.recipes ?? []), ...(ws.furniture ?? []), ...(ws.specialties ?? [])]) {
+        if ((r as { name?: string })?.name) officialDishNames.add(String((r as { name?: string }).name).trim());
+      }
+
+      const mainChar = this.library.matchCharacter(this.opts.botName);
+      const matchCharacterAppearance = (name: string): string | null => {
+        const hit = this.library.matchByHint('characters', name);
+        if (!hit || (mainChar && hit.id === mainChar.id)) return null;
+        const app = String(hit.appearance ?? '').trim();
+        return app || null;
       };
-    }
 
-    const ws = this.getWorkshopCatalog();
-    const officialDishNames = new Set<string>();
-    for (const r of [...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES, ...WORKBENCH_RECIPES]) {
-      if (r?.name) officialDishNames.add(String(r.name).trim());
-    }
-    for (const sp of CITY_SPECIALTIES) {
-      if (sp?.name) officialDishNames.add(String(sp.name).trim());
-    }
-    for (const r of [...(ws.recipes ?? []), ...(ws.furniture ?? []), ...(ws.specialties ?? [])]) {
-      if ((r as { name?: string })?.name) officialDishNames.add(String((r as { name?: string }).name).trim());
-    }
-
-    const mainChar = this.library.matchCharacter(this.opts.botName);
-    const matchCharacterAppearance = (name: string): string | null => {
-      const hit = this.library.matchByHint('characters', name);
-      if (!hit || (mainChar && hit.id === mainChar.id)) return null;
-      const app = String(hit.appearance ?? '').trim();
-      return app || null;
-    };
-
-    const spec = buildPartyPhotoSpec({
-      source,
-      city: this.town.name,
-      botName: this.opts.botName,
-      selfPetId: this.hubAuth?.petId,
-      officialDishNames,
-      explicitTitle: opts.title,
-      explicitCaption: opts.caption,
-      explicitOutfit: opts.outfit,
-      explicitDirection: opts.direction,
-      matchCharacterAppearance,
-    });
-
-    const centerMode = this.imagePromptSource() === 'center';
-    const shotDirection = centerMode ? spec.centerDirection : spec.direction;
-    const banquetCenterWarning = centerMode && spec.groupBanquet
-      ? '外部提示词中心模式已注入宴会群像覆盖指令（未改动提示词中心 runtime）。'
-      : undefined;
-
-    if (opts.previewing) {
-      const prevRes = await this.takeLifePhoto({
-        title: spec.title,
-        caption: spec.caption,
-        storyText: spec.storyText,
-        subject: 'party',
+      const spec = buildPartyPhotoSpec({
+        source,
         city: this.town.name,
-        place: spec.scene,
-        scene: spec.scene,
-        props: spec.props,
-        outfit: opts.outfit,
-        direction: shotDirection,
-        cast: true,
-        previewing: true,
-        useLiveActivity: false,
-        preserveCurrentOutfit: true,
-        groupBanquet: spec.groupBanquet,
-        banquetFrozenFacts: spec.frozenFacts,
-        banquetCenterWarning,
-        sceneOverrides: spec.sceneOverrides,
+        botName: this.opts.botName,
+        selfPetId: this.hubAuth?.petId,
+        officialDishNames,
+        explicitTitle: opts.title,
+        explicitCaption: opts.caption,
+        explicitOutfit: opts.outfit,
+        explicitDirection: opts.direction,
+        matchCharacterAppearance,
       });
-      return {
-        ...prevRes,
-        partyId: source.partyId,
-        theme: source.theme,
-        totalPeople: spec.totalPeople,
-      };
-    }
 
-    if (this.photoShooting) {
-      return { ok: false, reason: '上一张照片还在冲印中，请稍候再试。' };
-    }
-    this.photoShooting = true;
-    try {
+      const effectiveOutfit = opts.outfit?.trim() ? opts.outfit : spec.sceneOverrides.outfit;
+      const centerMode = this.imagePromptSource() === 'center';
+      const shotDirection = centerMode ? spec.centerDirection : spec.direction;
+      const banquetCenterWarning = centerMode && spec.groupBanquet
+        ? '外部提示词中心模式已注入宴会群像覆盖指令（未改动提示词中心 runtime）。'
+        : undefined;
+
+      if (opts.previewing) {
+        const prevRes = await this.takeLifePhoto({
+          title: spec.title,
+          caption: spec.caption,
+          storyText: spec.storyText,
+          subject: 'party',
+          city: this.town.name,
+          place: spec.scene,
+          scene: spec.scene,
+          props: spec.props,
+          outfit: effectiveOutfit,
+          direction: shotDirection,
+          cast: true,
+          previewing: true,
+          useLiveActivity: false,
+          preserveCurrentOutfit: true,
+          groupBanquet: spec.groupBanquet,
+          banquetFrozenFacts: spec.frozenFacts,
+          banquetCenterWarning,
+          sceneOverrides: spec.sceneOverrides,
+        });
+        return {
+          ...prevRes,
+          partyId: source.partyId,
+          theme: source.theme,
+          totalPeople: spec.totalPeople,
+        };
+      }
+
       const res = await this.takeLifePhoto({
         title: spec.title,
         caption: spec.caption,
@@ -13106,7 +13141,7 @@ export class LifeWorld implements World {
         place: spec.scene,
         scene: spec.scene,
         props: spec.props,
-        outfit: opts.outfit,
+        outfit: effectiveOutfit,
         direction: shotDirection,
         cast: true,
         pinToWall: Boolean(opts.pinToWall) && !oldRecord,
@@ -13192,7 +13227,7 @@ export class LifeWorld implements World {
       this.log?.warn(`模拟鱼生：宴会合照生成失败：${(e as Error).message}`);
       return { ok: false, reason: (e as Error).message || '宴会合照生成失败' };
     } finally {
-      this.photoShooting = false;
+      if (holdLock) this.photoShooting = false;
     }
   }
 

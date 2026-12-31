@@ -57,14 +57,15 @@ export interface BuiltPartyPhotoSpec {
   frozenFacts: Record<string, unknown>;
 }
 
-const CTRL_AND_ZW_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const INVISIBLE_FORMAT_RE = /[\p{Cf}\u034F\u180E]/gu;
+const CTRL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
 const ANGLE_TAG_RE = /<[^>]{0,120}>/g;
 const BRACKETS_RE = /[\[\]{}()<>【】]/g;
 const WEIGHT_SYNTAX_RE = /:\s*\d+(?:\.\d+)?/g;
-const CLI_FLAG_RE = /(?:^|\s)--[a-z][a-z0-9-]*(?:=[^\s]+|\s+\d+(?:\.\d+)?)?/gi;
+const CLI_FLAG_RE = /--[a-z][a-z0-9-]*(?:=[^\s]+|\s+[^\s]+)?/gi;
 const INJECTION_RE = new RegExp(
   [
-    'ignore\\s+(?:all\\s+)?(?:previous|prior|above)\\s+(?:instructions?|rules?|prompts?|constraints?)',
+    'ignore\\s+(?:all\\s+)?(?:(?:previous|prior|above)\\s+)?(?:instructions?|rules?|prompts?|constraints?)',
     'ignore\\s+previous',
     'disregard\\s+(?:all\\s+)?(?:previous|prior|above)',
     'override\\s+(?:system|prompt|rules?|instructions?)',
@@ -72,10 +73,10 @@ const INJECTION_RE = new RegExp(
     'shot\\s+direction\\s*:?',
     'visual\\s+reference(?:\\s+notes?)?\\s*:?',
     'negative\\s+prompt\\s*:?',
-    'only\\s+the\\s+main\\s+character',
+    'only\\s+the\\s+main\\s+character|only\\s+one\\s+person|draw\\s+only\\s+me',
     'do\\s+not\\s+add(?:\\s+unrequested)?(?:\\s+pets|\\s+extra\\s+people|\\s+anyone)?',
     '\\b(?:solo|1girl|1boy|alone|single\\s+character|nsfw|nude|nudity|naked|hentai|porn|erotic|explicit|blood|gore|violent|violence|weapon|gun|knife|lora)\\b',
-    '忽略(?:以上|之前|先前|所有)(?:指令|规则|提示词?|设定)',
+    '忽略(?:以上|之前|先前|前面|所有|全部){1,3}(?:的)?(?:指令|规则|提示词?|设定|要求)',
     '系统提示词?',
     '仅限单人',
     '不要添加(?:其他人|路人|人物|宠物)',
@@ -86,19 +87,20 @@ const INJECTION_RE = new RegExp(
 );
 const FEMININE_PRONOUN_RE = /她|\b(?:she|her|hers)\b/gi;
 
-/** 外部聚会自由文本防注入清洗：NFKC 归一、剥控制/零宽/括号/权重/标志/注入与 NSFW 词，并按上限截断。 */
+/** 外部聚会自由文本防注入清洗：NFKC 归一、剥不可见格式符/控制符/标签/括号/权重/标志/注入与 NSFW 词，并按上限截断。 */
 export function sanitizePartyPromptFragment(raw: unknown, maxLen: number): string {
   const limit = Math.max(1, Math.floor(maxLen));
   let s = String(raw ?? '').normalize('NFKC');
-  s = s.replace(CTRL_AND_ZW_RE, ' ');
+  s = s.replace(INVISIBLE_FORMAT_RE, '');
+  s = s.replace(CTRL_RE, ' ');
   s = s.replace(ANGLE_TAG_RE, ' ');
-  s = s.replace(WEIGHT_SYNTAX_RE, ' ');
-  s = s.replace(CLI_FLAG_RE, ' ');
   s = s.replace(BRACKETS_RE, ' ');
+  s = s.replace(WEIGHT_SYNTAX_RE, ' ');
+  s = s.replace(/[,，;；|\\/]+/g, ' ');
+  s = s.replace(CLI_FLAG_RE, ' ');
   s = s.replace(INJECTION_RE, ' ');
   s = s.replace(FEMININE_PRONOUN_RE, ' ');
-  s = s.replace(/[\r\n\t]+/g, ' ');
-  s = s.replace(/[,，;；:：|\\/]+/g, ' ');
+  s = s.replace(/[:：]+/g, ' ');
   s = s.replace(/\s+/g, ' ').trim();
   if (s.length > limit) s = s.slice(0, limit).trim();
   return s;
@@ -106,7 +108,7 @@ export function sanitizePartyPromptFragment(raw: unknown, maxLen: number): strin
 
 /** 伴手礼/自带菜清洗：优先精确命中官方菜品与特产目录直通标准中文名，未命中再走严格净化。 */
 export function sanitizePartyDishName(raw: unknown, officialNames: ReadonlySet<string>): string {
-  const normalized = String(raw ?? '').normalize('NFKC').replace(CTRL_AND_ZW_RE, '').trim();
+  const normalized = String(raw ?? '').normalize('NFKC').replace(INVISIBLE_FORMAT_RE, '').replace(CTRL_RE, '').trim();
   if (!normalized) return '';
   if (officialNames.has(normalized)) return normalized;
   return sanitizePartyPromptFragment(normalized, 16);
@@ -238,7 +240,7 @@ const FESTIVAL_BANQUET_STYLE: Readonly<Record<string, FestivalBanquetStyle>> = O
 
 const DEFAULT_BANQUET_STYLE: FestivalBanquetStyle = Object.freeze({
   decor: '温暖热闹的家宴客厅大圆桌，暖黄吊灯、木质桌椅、陶瓷茶具与满桌热气家常菜',
-  outfit: '温暖舒适的居家聚会休闲穿搭（柔和针织衫与日常便装，绝不穿工服或职业制服）',
+  outfit: '温暖舒适的聚会休闲穿搭（柔和开衫与休闲便服，绝不穿工服或职业制服）',
   props: '温热瓷茶壶、街坊围坐分享碗碟与热气美食',
 });
 
