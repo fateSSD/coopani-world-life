@@ -2014,7 +2014,7 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
 ]);
 
 function getFeatureGuideVer(d) {
-  return `${(d && d.version) || '3.18.1'}-uiv22`;
+  return `${(d && d.version) || '3.18.2'}-uiv22`;
 }
 
 /* ---------------- 真实 Cortico Hash 路由导航 + 双缓存 + 实例级生命周期护栏 ---------------- */
