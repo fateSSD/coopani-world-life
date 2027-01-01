@@ -1756,6 +1756,226 @@ body.dark .lf-select,
 .v31-ad-card .lf-muted, .v31-ad-banner .lf-muted { color: var(--text-secondary); }
 .v31-ad-card .v31-ad-slogan { font-weight: 650; color: var(--text-primary); margin: 4px 0 var(--lf-sp-1); }
 .v31-trip-scope-tabs { display: inline-flex; flex-wrap: wrap; gap: var(--lf-sp-1); margin: 4px 0 8px; }
+
+/* ==================================================================
+ * v3.18.2 Sunlit Atelier 骨相对齐增量层（保留芦苇青绿生态色板）
+ * - 本地零外链衬线主标栈 / tabular-nums 数字对齐
+ * - 14px 主卡片与柔和暖纸阴影 / 补全显式暗色变量镜像
+ * - 四态 10px 按压唇边按钮与全元素 :focus-visible 轮廓
+ * - 通用 prefers-reduced-motion 与 380px 窄屏吸顶条重排
+ * ================================================================== */
+:root {
+  --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --text-muted: #5B6B5F;
+  --shadow-1: 0 2px 6px -2px rgba(31, 27, 23, 0.06);
+  --shadow-card: 0 12px 28px -12px rgba(31, 27, 23, 0.12), 0 2px 6px -2px rgba(31, 27, 23, 0.05);
+  --shadow-2: 0 12px 28px -12px rgba(31, 27, 23, 0.12), 0 2px 6px -2px rgba(31, 27, 23, 0.05);
+  --shadow-3: 0 16px 32px -14px rgba(31, 27, 23, 0.16), 0 3px 8px -3px rgba(31, 27, 23, 0.06);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-mode="light"]):not([style*="color-scheme: light"]):not([style*="color-scheme:light"]):not([data-theme="light"]) {
+    --shadow-1: 0 2px 8px -2px rgba(0, 0, 0, 0.36);
+    --shadow-card: 0 16px 34px -14px rgba(0, 0, 0, 0.48);
+    --shadow-2: 0 16px 34px -14px rgba(0, 0, 0, 0.48);
+    --shadow-3: 0 20px 40px -16px rgba(0, 0, 0, 0.56);
+    --chip-yuan-fg: var(--cash-own);
+  }
+}
+:root[data-color-mode="dark"],
+:root[style*="color-scheme: dark"],
+:root[style*="color-scheme:dark"],
+:root[data-theme="dark"],
+body.dark,
+.dark {
+  --shadow-1: 0 2px 8px -2px rgba(0, 0, 0, 0.36);
+  --shadow-card: 0 16px 34px -14px rgba(0, 0, 0, 0.48);
+  --shadow-2: 0 16px 34px -14px rgba(0, 0, 0, 0.48);
+  --shadow-3: 0 20px 40px -16px rgba(0, 0, 0, 0.56);
+  --chip-yuan-fg: var(--cash-own);
+  --shop-agro_shop-accent: #6EE7A8; --shop-agro_shop-bg: #172E20;
+  --shop-drink_shop-accent: #5EEAD4; --shop-drink_shop-bg: #142E2E;
+  --shop-restaurant-accent: #FDBA74; --shop-restaurant-bg: #332114;
+  --shop-craft_studio-accent: #D8B4FE; --shop-craft_studio-bg: #291C3B;
+  --shop-jazz_livehouse-accent: #A5B4FC; --shop-jazz_livehouse-bg: #1C2242;
+  --shop-cozy_bar-accent: #FDA4AF; --shop-cozy_bar-bg: #381920;
+}
+
+/* 衬线主标题层级与等宽/对齐数字 */
+.lf .lf-card h3,
+.lf .lf-hero-job strong,
+.lf .lf-fg-ch-head h3,
+.lf .lf-modal-head h3,
+.lf .lf-modal-head strong,
+.lf .lf-loc-pill {
+  font-family: var(--font-serif);
+  letter-spacing: 0.015em;
+}
+.lf .lf-ver,
+.lf .lf-fg-ch-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.lf .lf-cash-pill,
+.lf .lf-time-badge,
+.lf .lf-stat .val,
+.lf .lf-chip,
+.lf .lf-job-pay,
+.lf .v31-kpi,
+.lf .v31-price-main,
+.lf .v31-price-sub,
+.lf .lf-harvest-time,
+.lf .lf-sch-day .n,
+.lf .lf-hero-job .lf-sec {
+  font-variant-numeric: tabular-nums;
+}
+.lf .lf-cash-pill.own { color: var(--chip-yuan-fg); }
+
+/* 统一 14px 主卡片与柔和暖纸阴影（主容器透明承接宿主纸面，保留芦苇青绿边界与双钱包彩标） */
+.lf {
+  background: transparent;
+}
+.lf .lf-card,
+.lf .lf-sticky-bar,
+.lf .lf-modal-sheet,
+.lf .lf-hero-job,
+.lf .lf-town,
+.lf .lf-cycle-card,
+.lf .lf-leave-card {
+  border-radius: 14px;
+}
+.lf .lf-card,
+.lf .lf-sticky-bar,
+.lf .lf-modal-sheet {
+  box-shadow: var(--shadow-card);
+}
+.lf .lf-card { padding: 16px 18px; }
+.lf .lf-hub-self {
+  border-radius: 12px;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.lf .lf-festival-preview { border-radius: 12px; }
+
+/* 四态 10px 按压唇边按钮（严禁写死 #fff；使用高对比 --text-on-accent / --state-danger-text） */
+.lf .lf-btn {
+  border-radius: 10px;
+  font-weight: 600;
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--border-soft) 72%, rgba(31, 27, 23, 0.16));
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.14s ease, border-color 0.14s ease, filter 0.14s ease;
+}
+.lf .lf-btn.sm { max-width: 100%; white-space: nowrap; flex-shrink: 0; }
+.lf .lf-btn:hover:not(:disabled) { border-color: var(--reed-border); }
+.lf .lf-btn.primary {
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--cash-allow-border) 78%, rgba(31, 27, 23, 0.18));
+}
+.lf .lf-btn.primary:hover:not(:disabled) {
+  border-color: var(--cash-allow);
+  filter: brightness(0.97);
+}
+.lf .lf-btn.farm-act,
+.lf .lf-btn.v31-primary,
+.lf .v31-rhythm-grid .lf-btn[data-on="1"],
+.lf .v31-rhythm-grid .lf-btn.primary {
+  border: 0;
+  border-radius: 10px;
+  background: var(--action-farm);
+  color: var(--text-on-accent);
+  font-weight: 700;
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--action-farm) 68%, #1f1b17);
+}
+.lf .lf-btn.farm-act:hover:not(:disabled),
+.lf .lf-btn.v31-primary:hover:not(:disabled) {
+  background: var(--action-farm-hover);
+}
+.lf .lf-btn.danger,
+.lf .lf-btn.v31-danger {
+  border-radius: 10px;
+  border-color: var(--state-danger-border);
+  background: var(--state-danger-bg);
+  color: var(--state-danger-text);
+  font-weight: 650;
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--state-danger-border) 76%, rgba(31, 27, 23, 0.16));
+}
+.lf .lf-btn.danger:hover:not(:disabled),
+.lf .lf-btn.v31-danger:hover:not(:disabled) {
+  border-color: var(--state-danger);
+}
+.lf .lf-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 0 0 0 transparent;
+}
+.lf .lf-btn:disabled {
+  box-shadow: none;
+  transform: none;
+}
+.lf .lf-guide-trigger {
+  border-radius: 10px;
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--reed-border) 62%, transparent);
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.14s ease;
+  flex-shrink: 0;
+}
+.lf .lf-full-guide-trigger {
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--cash-allow-border) 68%, transparent);
+}
+.lf .lf-guide-trigger:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+.lf .lf-subcap,
+.lf .lf-sticky-btn,
+.lf .lf-sec-help-btn {
+  flex-shrink: 0;
+}
+
+/* 全交互元素键盘聚焦环 */
+.lf :is(button, a, summary, input, select, textarea, [tabindex="0"], .lf-craft-tile, .lf-job-card, .lf-mail-conv):focus-visible {
+  outline: 2px solid var(--reed-primary);
+  outline-offset: 2px;
+}
+.lf .lf-btn.farm-act:focus-visible,
+.lf .lf-btn.v31-primary:focus-visible {
+  outline-color: var(--action-farm);
+}
+.lf .lf-btn.danger:focus-visible,
+.lf .lf-btn.v31-danger:focus-visible {
+  outline-color: var(--state-danger);
+}
+
+/* 380px 窄屏吸顶条与短操作优化（消除孤立竖线与挤压） */
+@media (max-width: 520px) {
+  .lf { padding: 8px 9px; }
+  .lf .lf-card { padding: 13px 14px; border-radius: 13px; }
+  .lf .lf-sticky-bar { padding: 9px 11px; border-radius: 13px; gap: 6px; }
+  .lf .lf-sticky-line { flex-direction: column; align-items: stretch; gap: 7px; }
+  .lf .lf-sticky-segs { gap: 5px 6px; align-items: center; }
+  .lf .lf-sticky-segs > .lf-sticky-sep,
+  .lf .lf-sticky-seg > .lf-sticky-sep { display: none; }
+  .lf .lf-sticky-seg { gap: 5px; flex-wrap: wrap; max-width: 100%; }
+  .lf .lf-loc-pill { font-size: 12.5px; padding: 3px 10px; }
+  .lf .lf-cash-pill { font-size: 12px; padding: 3px 9px; }
+  .lf .lf-sticky-actions {
+    padding-top: 6px;
+    border-top: 1px dashed var(--reed-border);
+    gap: 8px;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .lf .lf-guide-trigger { padding: 4px 10px; font-size: 12px; }
+  .lf .lf-hub-self { padding: 8px 10px; font-size: 12.5px; overflow-wrap: anywhere; }
+  .lf .lf-subcaps { gap: 6px; }
+  .lf .lf-subcap { padding: 5px 11px; font-size: 12.5px; }
+}
+
+/* 通用减弱动效块 */
+@media (prefers-reduced-motion: reduce) {
+  .lf, .lf *, .lf *::before, .lf *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
 `;
   doc.head.append(s);
 }
@@ -7206,7 +7426,7 @@ const panels = {
 
           // 2) 基础需求与五维心情双联卡（只读）
           vitalsMoodCard.innerHTML = '';
-          vitalsMoodCard.append(headingWithHelp('h3', '五条需求与五维心情（只读）', 'now_vitals_mood', modal));
+          vitalsMoodCard.append(headingWithHelp('h3', '五条需求与五维心情', 'now_vitals_mood', modal));
           for (const [vitalKey, v] of Object.entries(d.vitals || {})) {
             const row = el('div', v.value < 30 ? 'lf-vital low' : 'lf-vital');
             row.setAttribute('data-live-vital', vitalKey);
@@ -7862,7 +8082,7 @@ const panels = {
           roomCard.append(sumTop);
           if (Array.isArray(hr.sharedPassiveItems) && hr.sharedPassiveItems.length) {
             const sharedNames = hr.sharedPassiveItems.map((x) => x && x.name).filter(Boolean);
-            if (sharedNames.length) roomCard.append(el('div', 'lf-sec lf-muted', `室友共享被动来源：${sharedNames.join('、')}（只读）`));
+            if (sharedNames.length) roomCard.append(el('div', 'lf-sec lf-muted', `室友共享被动来源：${sharedNames.join('、')}`));
           }
           if (capsOpen && hr.mergedCaps) {
             const mc = hr.mergedCaps;
@@ -10019,7 +10239,7 @@ const panels = {
             const adBox = el('div', 'lf-note');
             const adsTxt = (ab.ads || []).slice(0, 4).map((a) => `[${adTierLabel(a.tier)}]${a.itemName || ''}·店主手写牌面「${a.slogan || ''}」`).join('；');
             const cCnt = ab.couponCount ?? (Array.isArray(ab.coupons) ? ab.coupons.length : 0);
-            adBox.textContent = `招贴摘要（只读）：${ab.summary || ''}${adsTxt ? ` — ${adsTxt}` : ''}；9 折熟客条余 ${cCnt} 张。`;
+            adBox.textContent = `招贴摘要：${ab.summary || ''}${adsTxt ? ` — ${adsTxt}` : ''}；9 折熟客条余 ${cCnt} 张。`;
             rulesBody.append(adBox);
           }
           if (whaleMarket) {
@@ -11844,7 +12064,7 @@ const panels = {
           const ks = d.knowledgeSystem || { unspentPoints: 0, poolProgress: 0, allocated: {}, lastActiveAtMs: {}, activeCourses: [] };
           const kdLabels = d.knowledgeDomainLabels || { cooking: '厨艺', agri: '农牧', craft: '手作', music: '音乐', art: '艺术', general: '通识' };
           const kTop = el('div', 'lf-card');
-          kTop.append(headingWithHelp('h3', '六大学识与生疏状态（只读）', 'growth_knowledge', modal));
+          kTop.append(headingWithHelp('h3', '六大学识与生疏状态', 'growth_knowledge', modal));
           const kStats = el('div', 'lf-stats');
           const prog = Number(ks.poolProgress || 0).toFixed(2);
           const unspent = Number(ks.unspentPoints ?? ks.poolPoints ?? 0);
@@ -11946,7 +12166,7 @@ const panels = {
           const lv = d.ledgerView || u2.ledgerView || {};
           const sv = u2.souvenirAllowance || { used: 0, limit: 150, remaining: 150 };
           const assetCard = el('div', 'lf-card v31-card');
-          assetCard.append(headingWithHelp('h3', '双账户资产总览与当趟手信额度（只读）', 'growth_assets', modal));
+          assetCard.append(headingWithHelp('h3', '双账户资产总览与当趟手信额度', 'growth_assets', modal));
           const lStats = el('div', 'lf-stats v31-summary-grid');
           lStats.append(
             (() => { const s = el('div', 'lf-stat own'); s.append(el('span', 'lab', '自有资金'), el('span', 'val', formatCash(d.money?.ownCash ?? d.money?.cash))); return s; })(),
@@ -12052,7 +12272,7 @@ const panels = {
           fullBtn.type = 'button';
           fullBtn.style.margin = '6px 0';
           fullBtn.addEventListener('click', () => {
-            modal.openDrawerList('家庭账本流水明细（只读）', filteredRows.map((e) => ({
+            modal.openDrawerList('家庭账本流水明细', filteredRows.map((e) => ({
               title: `${e.kind === 'income' ? '+' : '-'}¥${e.amount} · ${e.note || e.payee || ledgerSourceLabel(e.source)}`,
               badge: e.account === 'allowance' ? '零花' : e.account === 'mixed' ? '混合' : '自有',
               sub: `${fmtLocal(e.ts, 'mdhm')}`,
@@ -12084,7 +12304,7 @@ const panels = {
             const wBtn = el('button', 'lf-btn sm primary', `在抽屉查看鲸联券流水 (${wEntries.length} 条)`);
             wBtn.type = 'button';
             wBtn.addEventListener('click', () => {
-              modal.openDrawerList('鲸联券流水明细（只读）', wEntries.map((e) => ({
+              modal.openDrawerList('鲸联券流水明细', wEntries.map((e) => ({
                 title: `${e.kind === 'income' ? '+' : '-'}${e.amount} 鲸 · ${e.note || e.itemName || ledgerSourceLabel(e.source)}`,
                 badge: '鲸',
                 sub: `${fmtLocal(e.ts, 'mdhm')}${typeof e.itemSubtotal === 'number' && Number.isFinite(e.itemSubtotal) ? ` · 货款 ${e.itemSubtotal} 鲸` : ''}${typeof e.shippingFee === 'number' && Number.isFinite(e.shippingFee) ? ` · 快递 ${e.shippingFee} 鲸` : ''}${typeof e.balanceAfter === 'number' && Number.isFinite(e.balanceAfter) ? ` · 余额 ${e.balanceAfter} 鲸` : ''}`,
@@ -12509,8 +12729,8 @@ const panels = {
             const hbCard = el('div', 'lf-card');
             hbCard.setAttribute('data-hobbies-card', '1');
             const hbTitle = (hb.competition && hb.competition.title)
-              ? `${hb.competition.title} · 爱好与赛事（只读）`
-              : '爱好亲和度与 14 天周期赛事（只读）';
+              ? `${hb.competition.title} · 爱好与赛事`
+              : '爱好亲和度与 14 天周期赛事';
             hbCard.append(headingWithHelp('h3', hbTitle, 'growth_hobbies_comp', modal));
             const hbHobbies = Array.isArray(hb.hobbies) ? hb.hobbies : [];
             const hbCoreFallback = Array.isArray(hb.coreHobbies) ? hb.coreHobbies : [];
@@ -14373,7 +14593,7 @@ const panels = {
           pCard.append(el('p', 'lf-muted', `当前偏好：${activeChoice ? activeChoice.hint : '随心意安排'}（权重只在 0.85–1.15 之间轻度浮动，不排班、不锁死照料。）`));
           prefsSec.append(pCard);
 
-          // --- 子区：风格画像与初始种子（单 38 · 四维软权重；仅软参考，不替她做决定） ---
+          // --- 子区：风格画像与初始种子（单 38 · 四维软权重；仅软参考，不替桌宠做决定） ---
           const spInfo = (compInfo && compInfo.styleProfile) ? compInfo.styleProfile : {};
           const spCard = el('div', 'lf-card');
           spCard.setAttribute('data-style-profile-card', '1');
@@ -15046,7 +15266,7 @@ const panels = {
           const threadCol = el('div', 'lf-mail-thread');
           const activeConv = convs.find((c) => (c.id || c.conversationId) === selectedConvId);
           const tTop = el('div', 'lf-mail-head');
-          tTop.append(el('span', 'lf-subh', `与 ${(activeConv && activeConv.peer && activeConv.peer.displayName) || (activeConv && activeConv.peerName) || '街坊'} 的通信记录（只读）`));
+          tTop.append(el('span', 'lf-subh', `与 ${(activeConv && activeConv.peer && activeConv.peer.displayName) || (activeConv && activeConv.peerName) || '街坊'} 的通信记录`));
           const tActions = el('div', 'lf-chips');
           const orderBtn = el('button', 'lf-btn sm', mailNewestFirst ? '最新在上' : '按时间正序');
           orderBtn.type = 'button';
