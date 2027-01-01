@@ -101,11 +101,13 @@ const TEXT = {
     statusDone: '已完成',
     statusPending: '待做',
     statusSuspended: '已暂挂',
+    statusPastDue: '待补/未完',
     glanceCurrent: '进行中：',
     glanceNext: '下一项：',
     glanceNoNext: '今日无待办日程',
     glanceAllDone: '今日日程已全部完成',
     glanceRestDone: '其余日程已全部完成',
+    glanceRestPastDue: '无后续待办（{n} 项待补/未完）',
     glanceAmbiguous: '待核对下方日程时间线',
     metaFoldExpand: '详情',
     metaFoldCollapse: '收起',
@@ -213,11 +215,13 @@ const TEXT = {
     statusDone: 'Done',
     statusPending: 'Pending',
     statusSuspended: 'Paused',
+    statusPastDue: 'Past due',
     glanceCurrent: 'Now: ',
     glanceNext: 'Next: ',
     glanceNoNext: 'No items scheduled today',
     glanceAllDone: 'All done for today',
     glanceRestDone: 'No more items today',
+    glanceRestPastDue: 'No upcoming items ({n} past due)',
     glanceAmbiguous: 'See timeline below',
     metaFoldExpand: 'Details',
     metaFoldCollapse: 'Hide',
@@ -2098,7 +2102,7 @@ body.dark,
   margin: 0 0 10px;
 }
 
-/* 待处理与异常紧凑条（绝不藏进折叠；内嵌直竖条避免圆角弯弧） */
+/* 待处理与异常紧凑条（绝不藏进折叠；左直角直条消除上下角回钩） */
 .lf-airy-urgent {
   display: flex;
   flex-wrap: wrap;
@@ -2106,7 +2110,7 @@ body.dark,
   gap: 6px 8px;
   padding: 7px 12px 7px 14px;
   margin-bottom: 10px;
-  border-radius: 10px;
+  border-radius: 0 10px 10px 0;
   background: var(--state-warn-bg);
   box-shadow: inset 3.5px 0 0 var(--state-warn);
   font-size: 12.5px;
@@ -2191,7 +2195,7 @@ body.dark,
   gap: 3px;
   margin: 0 0 10px;
   padding: 7px 11px;
-  border-radius: 3px 9px 9px 3px;
+  border-radius: 0 9px 9px 0;
   background: var(--bg-subtle);
   box-shadow: inset 3px 0 0 var(--reed-primary);
   font-size: 12.5px;
@@ -2423,13 +2427,11 @@ body.dark,
   border-color: var(--state-ok);
   background: var(--state-ok);
 }
-.lf-sch-tl-item.is-next .lf-sch-tl-dot {
-  width: 11px;
-  height: 11px;
-  margin-top: 10px;
-  border-color: var(--reed-primary);
-  background: var(--reed-primary);
-  box-shadow: 0 0 0 4px var(--reed-soft);
+.lf-sch-tl-item.is-pastdue .lf-sch-tl-time { color: var(--state-warn-text); font-weight: 600; }
+.lf-sch-tl-item.is-pastdue .lf-sch-tl-dot {
+  border-style: dashed;
+  border-color: var(--state-warn);
+  background: var(--bg-card);
 }
 .lf-sch-tl-item.is-suspended .lf-sch-tl-dot {
   border-color: var(--state-warn);
@@ -2442,9 +2444,7 @@ body.dark,
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.lf-sch-tl-item.is-next .lf-sch-tl-body {
-  background: var(--reed-soft);
-}
+.lf-sch-tl-item.is-pastdue .lf-sch-tl-body,
 .lf-sch-tl-item.is-suspended .lf-sch-tl-body {
   background: var(--state-warn-bg);
 }
@@ -2473,6 +2473,7 @@ body.dark,
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
+.lf-sch-tl-item.is-pastdue .lf-sch-tl-sub,
 .lf-sch-tl-item.is-suspended .lf-sch-tl-sub { color: var(--state-warn-text); }
 .lf-sch-tl-empty {
   padding: 20px 14px;
@@ -5699,8 +5700,24 @@ const schedDateOk = (v) => {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
 };
 
-/* 单源配对日程的「进行中」与「下一项」：仅在待做项中唯一精确同名时才标「进行中」；歧义或无匹配时绝不乱猜。 */
-function resolveScheduleFocus(items, liveCtx) {
+/* 单源配对日程的「进行中 / 待补/未完 / 下一项」：仅待做项唯一精确同名时才标「进行中」；歧义或自由活动绝不乱猜；仅在快照自带同日时钟时判定已过时段。 */
+const schClockOk = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '').trim());
+function resolveScheduleNowHm(dateKey, liveCtx) {
+  if (!liveCtx || !schedDateOk(dateKey)) return '';
+  if (liveCtx.nowDateKey) {
+    return (String(liveCtx.nowDateKey) === String(dateKey) && schClockOk(liveCtx.nowClock))
+      ? String(liveCtx.nowClock).trim()
+      : '';
+  }
+  if (Number.isFinite(liveCtx.snapshotAtMs)) {
+    const full = fmtLocal(new Date(liveCtx.snapshotAtMs).toISOString(), 'full');
+    const parts = full.split(' ');
+    if (parts.length === 2 && parts[0] === String(dateKey) && schClockOk(parts[1])) return parts[1];
+  }
+  return '';
+}
+
+function resolveScheduleFocus(items, liveCtx, dateKey = '') {
   const sorted = [...(Array.isArray(items) ? items : [])].sort((a, b) => {
     const ta = a.time ? String(a.time) : '99:99';
     const tb = b.time ? String(b.time) : '99:99';
@@ -5712,21 +5729,34 @@ function resolveScheduleFocus(items, liveCtx) {
     : '';
   let activeIdx = -1;
   let ambiguous = false;
+  const matchSet = new Set();
   if (liveLabel) {
     const matches = [];
     for (let i = 0; i < sorted.length; i++) {
       const it = sorted[i];
       if (it.status !== 'done' && it.status !== 'suspended' && String(it.title || '').trim() === liveLabel) {
         matches.push(i);
+        matchSet.add(i);
       }
     }
     if (matches.length === 1) activeIdx = matches[0];
     else if (matches.length > 1) ambiguous = true;
   }
+  const nowHm = resolveScheduleNowHm(dateKey, liveCtx);
+  const pastDueSet = new Set();
+  if (nowHm) {
+    for (let i = 0; i < sorted.length; i++) {
+      const it = sorted[i];
+      if (it.status === 'done' || it.status === 'suspended' || i === activeIdx) continue;
+      if (ambiguous && matchSet.has(i)) continue;
+      const itTime = String(it.time || '').trim();
+      if (schClockOk(itTime) && itTime < nowHm) pastDueSet.add(i);
+    }
+  }
   const nextIdx = ambiguous
     ? -1
-    : sorted.findIndex((it, i) => i !== activeIdx && it.status !== 'done' && it.status !== 'suspended');
-  return { sorted, activeIdx, nextIdx, ambiguous, liveLabel };
+    : sorted.findIndex((it, i) => i !== activeIdx && !pastDueSet.has(i) && it.status !== 'done' && it.status !== 'suspended');
+  return { sorted, activeIdx, nextIdx, pastDueSet, ambiguous, liveLabel, nowHm };
 }
 
 /* 「此刻」页顶部的只读「今日日程速览」卡片（时间线版，严格零按钮）。 */
@@ -5743,17 +5773,18 @@ function renderScheduleTodayCard(box, s, modal, lang = 'zh', liveCtx = null) {
     emp.append(el('strong', null, t(lang, 'scheduleEmptyTitle')), el('p', null, t(lang, 'scheduleEmptyHint')));
     box.append(emp);
   } else {
-    const { sorted, activeIdx, nextIdx } = resolveScheduleFocus(items, liveCtx);
+    const { sorted, activeIdx, nextIdx, pastDueSet } = resolveScheduleFocus(items, liveCtx, s.dateKey || '');
     const list = el('ol', 'lf-sch-tl');
     for (let i = 0; i < sorted.length; i++) {
       const it = sorted[i];
       const isDone = it.status === 'done';
       const isSusp = it.status === 'suspended';
       const isActive = i === activeIdx;
+      const isPastDue = pastDueSet.has(i);
       const isNext = i === nextIdx;
-      const cls = `lf-sch-tl-item${isDone ? ' is-done' : isSusp ? ' is-suspended' : isActive ? ' is-active' : isNext ? ' is-next' : ''}`;
+      const cls = `lf-sch-tl-item${isDone ? ' is-done' : isSusp ? ' is-suspended' : isActive ? ' is-active' : isPastDue ? ' is-pastdue' : isNext ? ' is-next' : ''}`;
       const li = el('li', cls);
-      li.setAttribute('data-sch-state', isDone ? 'done' : isSusp ? 'suspended' : isActive ? 'active' : isNext ? 'next' : 'pending');
+      li.setAttribute('data-sch-state', isDone ? 'done' : isSusp ? 'suspended' : isActive ? 'active' : isPastDue ? 'pastdue' : isNext ? 'next' : 'pending');
       li.append(el('span', 'lf-sch-tl-time', it.time || '全天'));
       const rail = el('span', 'lf-sch-tl-rail');
       rail.setAttribute('aria-hidden', 'true');
@@ -5763,6 +5794,7 @@ function renderScheduleTodayCard(box, s, modal, lang = 'zh', liveCtx = null) {
       const titleRow = el('div', 'lf-sch-tl-title-row');
       titleRow.append(el('span', 'lf-sch-tl-title', it.title || '—'));
       if (isActive) titleRow.append(el('span', 'lf-chip good', t(lang, 'statusInProgress')));
+      else if (isPastDue) titleRow.append(el('span', 'lf-chip warn', t(lang, 'statusPastDue')));
       else if (isNext) titleRow.append(el('span', 'lf-chip info', t(lang, 'nextUp')));
       else if (isDone) titleRow.append(el('span', 'lf-chip', t(lang, 'statusDone')));
       else if (isSusp) titleRow.append(el('span', 'lf-chip warn', t(lang, 'statusSuspended')));
@@ -7870,16 +7902,24 @@ const panels = {
         let currentToday = null;
         let overviewRead = 0;
         const acceptSchedule = scheduleSnapshotGuard();
+        const scheduleLiveCtx = (snap) => {
+          const actSnap = (snap && snap.activity !== undefined) ? snap : lastSnap;
+          const asleepSnap = (snap && snap.asleep !== undefined) ? snap : lastSnap;
+          const clkSnap = (snap && (snap.herLocalDateKey || snap.herLocalClock || snap.clock || Number.isFinite(snap.snapshotAtMs))) ? snap : lastSnap;
+          return {
+            activity: actSnap?.activity ?? null,
+            asleep: Boolean(asleepSnap?.asleep),
+            nowDateKey: clkSnap?.herLocalDateKey || '',
+            nowClock: clkSnap?.herLocalClock || clkSnap?.clock || '',
+            snapshotAtMs: Number.isFinite(clkSnap?.snapshotAtMs) ? clkSnap.snapshotAtMs : NaN,
+          };
+        };
         const acceptToday = (snap) => {
           const today = snap?.uiV2?.scheduleToday;
           if (!alive || !mountGuard.isActive() || !today || !acceptSchedule(snap)) return false;
           acceptTown(snap);
           currentToday = today;
-          const liveCtx = {
-            activity: snap?.activity ?? lastSnap?.activity ?? null,
-            asleep: Boolean(snap?.asleep ?? lastSnap?.asleep),
-          };
-          renderScheduleTodayCard(scheduleTodayBox, today, modal, lang, liveCtx);
+          renderScheduleTodayCard(scheduleTodayBox, today, modal, lang, scheduleLiveCtx(snap));
           return true;
         };
         const subLine = el('p', 'lf-sub', '实时观察需求、五维心情、意向与软节律；日常作息与去向由桌宠自己拿主意。');
@@ -8285,9 +8325,9 @@ const panels = {
             lightCondBox.append(el('span', 'lf-chip warn', `${c.text || c.id}（余 ${hrs}h）`));
           }
 
-          // 实时活动变动时也刷新时间线「进行中 / 接下来」配对（单源一致）
+          // 实时活动或时钟变动时也刷新时间线「进行中 / 待补/未完 / 接下来」配对（单源一致）
           if (currentToday) {
-            renderScheduleTodayCard(scheduleTodayBox, currentToday, modal, lang, { activity: d.activity, asleep: Boolean(d.asleep) });
+            renderScheduleTodayCard(scheduleTodayBox, currentToday, modal, lang, scheduleLiveCtx(d));
           }
           // 旅行 / 城门 / 节气 / 天气摘要（放入折叠 metaFold，不重复「正在：...」与顶栏进度）
           const effPlacePhase = effectivePanelPhase(d);
@@ -8343,7 +8383,7 @@ const panels = {
 
           // 左栏「当前 / 下一项」轻预告（与右栏时间线同一单源配对，380/520 首屏直读）
           glanceStrip.innerHTML = '';
-          const focusInfo = resolveScheduleFocus(currentToday?.items || [], { activity: d.activity, asleep: Boolean(d.asleep) });
+          const focusInfo = resolveScheduleFocus(currentToday?.items || [], scheduleLiveCtx(d), currentToday?.dateKey || '');
           const curRow = el('div', 'lf-airy-glance-row');
           if (d.asleep) {
             curRow.append(el('span', 'lf-airy-glance-k', t(lang, 'glanceCurrent')), el('span', 'lf-airy-glance-v', '安睡中'));
@@ -8362,6 +8402,8 @@ const panels = {
             nextVal = t(lang, 'glanceAmbiguous');
           } else if (!focusInfo.sorted.length) {
             nextVal = t(lang, 'glanceNoNext');
+          } else if (focusInfo.pastDueSet.size > 0) {
+            nextVal = t(lang, 'glanceRestPastDue', { n: focusInfo.pastDueSet.size });
           } else if (focusInfo.activeIdx >= 0) {
             nextVal = t(lang, 'glanceRestDone');
           } else {
