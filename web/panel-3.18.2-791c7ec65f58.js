@@ -97,9 +97,18 @@ const TEXT = {
     scheduleEmptyTitle: '今天暂无日程安排',
     scheduleEmptyHint: '可在「日程与规划」中添加日常模板或单日事项，由桌宠按作息自主安排。',
     nextUp: '接下来',
+    statusInProgress: '进行中',
     statusDone: '已完成',
     statusPending: '待做',
     statusSuspended: '已暂挂',
+    glanceCurrent: '进行中：',
+    glanceNext: '下一项：',
+    glanceNoNext: '今日无待办日程',
+    glanceAllDone: '今日日程已全部完成',
+    glanceRestDone: '其余日程已全部完成',
+    glanceAmbiguous: '待核对下方日程时间线',
+    metaFoldExpand: '详情',
+    metaFoldCollapse: '收起',
     idleNow: '此刻闲歇中',
     soloOffline: '单机离线',
     hubUnlinked: '未连总服',
@@ -200,9 +209,18 @@ const TEXT = {
     scheduleEmptyTitle: 'No items scheduled today',
     scheduleEmptyHint: 'Add routines or events under Schedule & Planning whenever helpful.',
     nextUp: 'Next',
+    statusInProgress: 'In progress',
     statusDone: 'Done',
     statusPending: 'Pending',
     statusSuspended: 'Paused',
+    glanceCurrent: 'Now: ',
+    glanceNext: 'Next: ',
+    glanceNoNext: 'No items scheduled today',
+    glanceAllDone: 'All done for today',
+    glanceRestDone: 'No more items today',
+    glanceAmbiguous: 'See timeline below',
+    metaFoldExpand: 'Details',
+    metaFoldCollapse: 'Hide',
     idleNow: 'Resting at ease',
     soloOffline: 'Offline solo',
     hubUnlinked: 'Hub unlinked',
@@ -2166,7 +2184,105 @@ body.dark,
   color: var(--text-secondary);
 }
 
-/* 左侧状态摘要（兼容 .lf-note 契约，但去掉沉重黄底大横幅） */
+/* 左侧：当前/下一项轻预告（380/520 首屏直读）+ 折叠次要城讯 */
+.lf-airy-glance {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0 0 10px;
+  padding: 7px 11px;
+  border-radius: 3px 9px 9px 3px;
+  background: var(--bg-subtle);
+  box-shadow: inset 3px 0 0 var(--reed-primary);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.lf-airy-glance-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-primary);
+}
+.lf-airy-glance-k {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-weight: 700;
+  color: var(--state-ok-text);
+}
+.lf-airy-glance-row.is-next .lf-airy-glance-k {
+  color: var(--reed-primary);
+}
+.lf-airy-glance-v {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.lf-meta-fold {
+  margin: 12px 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--airy-line);
+  border-radius: 9px;
+  background: var(--bg-canvas);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.lf details.lf-meta-fold > summary {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  gap: 6px;
+}
+.lf-meta-fold > summary .lf-meta-sum {
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lf-meta-fold[open] > summary .lf-meta-sum {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.lf-meta-fold[open] > summary {
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed var(--airy-line);
+}
+.lf-airy-pane .lf-meta-fold .lf-note.lf-airy-meta {
+  margin: 0;
+  padding: 2px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+}
+/* 时间线：清晰区分「进行中」（实心主题点+轻底）与「接下来」（空心加粗环） */
+.lf-sch-tl-item.is-active .lf-sch-tl-time { color: var(--state-ok-text); font-weight: 700; }
+.lf-sch-tl-item.is-active .lf-sch-tl-dot {
+  width: 11px;
+  height: 11px;
+  margin-top: 10px;
+  border-color: var(--state-ok);
+  background: var(--state-ok);
+  box-shadow: 0 0 0 4px var(--reed-soft);
+}
+.lf-sch-tl-item.is-active .lf-sch-tl-body {
+  background: var(--reed-soft);
+}
+.lf-sch-tl-item.is-next .lf-sch-tl-dot {
+  width: 10px;
+  height: 10px;
+  margin-top: 10.5px;
+  border-width: 2.5px;
+  border-color: var(--reed-primary);
+  background: var(--bg-card);
+  box-shadow: none;
+}
+.lf-sch-tl-item.is-next .lf-sch-tl-body {
+  background: var(--bg-subtle);
+}
 .lf-airy-pane .lf-note.lf-airy-meta {
   margin: 0 0 11px;
   padding: 7px 11px;
@@ -3383,17 +3499,10 @@ function renderStickyHeader(wrap, d, lang, onBuffClick, headerOpts) {
 
   const actInfoQuick = d.activity || null;
   const careerActQuick = d.careerActivity || null;
-  if (hd.isSleeping || d.asleep) {
-    segs.append(el('span', 'lf-sticky-sep', '|'), el('span', 'lf-sticky-seg', '💤 睡眠中'));
-  } else if (actInfoQuick && actInfoQuick.label) {
+  const hasLowerStatusBar = Boolean(hd.isSleeping || d.asleep || actInfoQuick || (careerActQuick && careerActQuick.mode === 'exclusive') || (careerActQuick && careerActQuick.mode === 'duty-break'));
+  if (!hasLowerStatusBar && actInfoQuick && actInfoQuick.label) {
     const qPct = Math.max(0, Math.min(100, Math.round(Number(actInfoQuick.progress || 0) * 100)));
     segs.append(el('span', 'lf-sticky-sep', '|'), el('span', 'lf-sticky-seg', `⏱ 正在：${actInfoQuick.label} (${qPct}%)`));
-  } else if (careerActQuick && careerActQuick.mode === 'exclusive' && careerActQuick.label) {
-    const cm = careerProgressMeta(careerActQuick);
-    segs.append(el('span', 'lf-sticky-sep', '|'), el('span', 'lf-sticky-seg', `⏱ 正在：${careerActQuick.label} (${cm.rawPct}%)`));
-  }
-  if (!hd.isSleeping && !d.asleep && careerActQuick && careerActQuick.mode === 'duty-break' && careerActQuick.label) {
-    segs.append(el('span', 'lf-sticky-sep', '|'), el('span', 'lf-sticky-seg', `☕ 工间休整：${careerActQuick.label}`));
   }
 
   const actions = el('div', 'lf-sticky-actions');
@@ -3450,9 +3559,27 @@ function renderStickyHeader(wrap, d, lang, onBuffClick, headerOpts) {
       if (asleepInfo && typeof asleepInfo.energyAtWake === 'number') {
         sBar.setAttribute('data-live-energy', String(asleepInfo.energyAtWake));
       }
-      const pct = asleepInfo && typeof asleepInfo.progress === 'number'
-        ? Math.max(4, Math.min(100, Math.round(asleepInfo.progress * 100)))
-        : 45;
+      const liveSpanOf = (info, fallbackSpanMs) => {
+        const nowMs = Date.now();
+        const untilMs = info && info.until ? Date.parse(info.until) : NaN;
+        if (Number.isFinite(untilMs)) {
+          const rawFromMs = info && info.from ? Date.parse(info.from) : NaN;
+          const fromMs = Number.isFinite(rawFromMs) && untilMs > rawFromMs ? rawFromMs : (untilMs - fallbackSpanMs);
+          const totalMs = Math.max(1000, untilMs - fromMs);
+          return {
+            p: Math.max(0, Math.min(1, (nowMs - fromMs) / totalMs)),
+            remSec: Math.max(0, Math.ceil((untilMs - nowMs) / 1000)),
+            hasClock: true,
+          };
+        }
+        return {
+          p: Math.max(0, Math.min(1, Number((info && info.progress) || 0))),
+          remSec: null,
+          hasClock: false,
+        };
+      };
+      const slpSpan = asleepInfo ? liveSpanOf(asleepInfo, 8 * 3_600_000) : { p: 0.45, remSec: null, hasClock: false };
+      const pct = Math.max(4, Math.min(100, Math.round(slpSpan.p * 100)));
       sBar.append(el('strong', null, '[💤 睡眠中]'));
       const trk = el('div', 'lf-sleep-track');
       const fl = el('div', 'lf-sleep-fill');
@@ -3463,10 +3590,12 @@ function renderStickyHeader(wrap, d, lang, onBuffClick, headerOpts) {
       sBar.setAttribute('data-live-sleep-prefix', withSleepPrefix ? '1' : '0');
       let infoTxt = withSleepPrefix ? '休息回精中 · 回复带睡眠前缀' : '休息回精中';
       if (asleepInfo) {
-        const leftTxt = typeof asleepInfo.hoursLeft === 'number' ? `还剩 ${asleepInfo.hoursLeft}h` : '安睡中';
+        const leftTxt = slpSpan.hasClock
+          ? `还剩 ${fmtSecClock(slpSpan.remSec)}`
+          : (typeof asleepInfo.hoursLeft === 'number' ? `还剩 ${asleepInfo.hoursLeft}h` : '安睡中');
         const wakeStr = asleepInfo.until ? ` · 约 ${fmtLocal(asleepInfo.until, 'hm')} 醒` : '';
         const energyTxt = typeof asleepInfo.energyAtWake === 'number' ? ` · 精力约 ${asleepInfo.energyAtWake}` : '';
-        const pctStr = typeof asleepInfo.progress === 'number' ? ` · ${Math.round(asleepInfo.progress * 100)}%` : '';
+        const pctStr = (slpSpan.hasClock || typeof asleepInfo.progress === 'number') ? ` · ${Math.round(slpSpan.p * 100)}%` : '';
         infoTxt = `${leftTxt}${wakeStr}${energyTxt}${pctStr}${withSleepPrefix ? ' · 聊天带睡眠前缀' : ''}`;
       }
       sBar.append(el('span', 'lf-live-info', infoTxt));
@@ -3483,14 +3612,24 @@ function renderStickyHeader(wrap, d, lang, onBuffClick, headerOpts) {
       if (typeof actInfo.gainTotal === 'number' && actInfo.gainTotal > 0) {
         aBar.setAttribute('data-live-gain-total', String(actInfo.gainTotal));
       }
-      const prog = Math.max(0, Math.min(1, Number(actInfo.progress || 0)));
+      const nowMsA = Date.now();
+      const untilMsA = actInfo.until ? Date.parse(actInfo.until) : NaN;
+      const hasClockA = Number.isFinite(untilMsA);
+      const rawFromMsA = actInfo.from ? Date.parse(actInfo.from) : NaN;
+      const fromMsA = hasClockA ? (Number.isFinite(rawFromMsA) && untilMsA > rawFromMsA ? rawFromMsA : (untilMsA - 45 * 60_000)) : NaN;
+      const prog = hasClockA
+        ? Math.max(0, Math.min(1, (nowMsA - fromMsA) / Math.max(1000, untilMsA - fromMsA)))
+        : Math.max(0, Math.min(1, Number(actInfo.progress || 0)));
+      const remTxtA = hasClockA
+        ? fmtSecClock(Math.max(0, Math.ceil((untilMsA - nowMsA) / 1000)))
+        : `${actInfo.minutesLeft ?? 0} 分钟`;
       const actPct = Math.max(4, Math.min(100, Math.round(prog * 100)));
       aBar.append(el('strong', null, `⏱️ 正在：${actInfo.label || actInfo.id || '忙碌中'}`));
       const trk = el('div', 'lf-sleep-track');
       const fl = el('div', 'lf-act-fill');
       fl.style.width = `${actPct}%`;
       trk.append(fl);
-      let actTxt = `还剩 ${actInfo.minutesLeft ?? 0} 分钟 · ${Math.round(prog * 100)}%`;
+      let actTxt = `还剩 ${remTxtA} · ${Math.round(prog * 100)}%`;
       if (actInfo.gainLabel && typeof actInfo.gainTotal === 'number' && actInfo.gainTotal > 0) {
         const doneVal = Math.round(actInfo.gainTotal * prog * 100) / 100;
         const rateTxt = typeof actInfo.gainPerSec === 'number' && actInfo.gainPerSec > 0 ? `+${actInfo.gainPerSec}/秒` : '';
@@ -5560,8 +5699,38 @@ const schedDateOk = (v) => {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
 };
 
+/* 单源配对日程的「进行中」与「下一项」：仅在待做项中唯一精确同名时才标「进行中」；歧义或无匹配时绝不乱猜。 */
+function resolveScheduleFocus(items, liveCtx) {
+  const sorted = [...(Array.isArray(items) ? items : [])].sort((a, b) => {
+    const ta = a.time ? String(a.time) : '99:99';
+    const tb = b.time ? String(b.time) : '99:99';
+    return ta.localeCompare(tb);
+  });
+  const isAsleep = Boolean(liveCtx && liveCtx.asleep);
+  const liveLabel = (!isAsleep && liveCtx && liveCtx.activity && typeof liveCtx.activity.label === 'string')
+    ? liveCtx.activity.label.trim()
+    : '';
+  let activeIdx = -1;
+  let ambiguous = false;
+  if (liveLabel) {
+    const matches = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const it = sorted[i];
+      if (it.status !== 'done' && it.status !== 'suspended' && String(it.title || '').trim() === liveLabel) {
+        matches.push(i);
+      }
+    }
+    if (matches.length === 1) activeIdx = matches[0];
+    else if (matches.length > 1) ambiguous = true;
+  }
+  const nextIdx = ambiguous
+    ? -1
+    : sorted.findIndex((it, i) => i !== activeIdx && it.status !== 'done' && it.status !== 'suspended');
+  return { sorted, activeIdx, nextIdx, ambiguous, liveLabel };
+}
+
 /* 「此刻」页顶部的只读「今日日程速览」卡片（时间线版，严格零按钮）。 */
-function renderScheduleTodayCard(box, s, modal, lang = 'zh') {
+function renderScheduleTodayCard(box, s, modal, lang = 'zh', liveCtx = null) {
   box.innerHTML = '';
   if (!s) { box.hidden = true; return; }
   box.hidden = false;
@@ -5574,20 +5743,17 @@ function renderScheduleTodayCard(box, s, modal, lang = 'zh') {
     emp.append(el('strong', null, t(lang, 'scheduleEmptyTitle')), el('p', null, t(lang, 'scheduleEmptyHint')));
     box.append(emp);
   } else {
-    const sorted = [...items].sort((a, b) => {
-      const ta = a.time ? String(a.time) : '99:99';
-      const tb = b.time ? String(b.time) : '99:99';
-      return ta.localeCompare(tb);
-    });
-    const nextIdx = sorted.findIndex((it) => it.status !== 'done' && it.status !== 'suspended');
+    const { sorted, activeIdx, nextIdx } = resolveScheduleFocus(items, liveCtx);
     const list = el('ol', 'lf-sch-tl');
     for (let i = 0; i < sorted.length; i++) {
       const it = sorted[i];
       const isDone = it.status === 'done';
       const isSusp = it.status === 'suspended';
+      const isActive = i === activeIdx;
       const isNext = i === nextIdx;
-      const cls = `lf-sch-tl-item${isDone ? ' is-done' : isSusp ? ' is-suspended' : isNext ? ' is-next' : ''}`;
+      const cls = `lf-sch-tl-item${isDone ? ' is-done' : isSusp ? ' is-suspended' : isActive ? ' is-active' : isNext ? ' is-next' : ''}`;
       const li = el('li', cls);
+      li.setAttribute('data-sch-state', isDone ? 'done' : isSusp ? 'suspended' : isActive ? 'active' : isNext ? 'next' : 'pending');
       li.append(el('span', 'lf-sch-tl-time', it.time || '全天'));
       const rail = el('span', 'lf-sch-tl-rail');
       rail.setAttribute('aria-hidden', 'true');
@@ -5596,7 +5762,8 @@ function renderScheduleTodayCard(box, s, modal, lang = 'zh') {
       const body = el('div', 'lf-sch-tl-body');
       const titleRow = el('div', 'lf-sch-tl-title-row');
       titleRow.append(el('span', 'lf-sch-tl-title', it.title || '—'));
-      if (isNext) titleRow.append(el('span', 'lf-chip good', t(lang, 'nextUp')));
+      if (isActive) titleRow.append(el('span', 'lf-chip good', t(lang, 'statusInProgress')));
+      else if (isNext) titleRow.append(el('span', 'lf-chip info', t(lang, 'nextUp')));
       else if (isDone) titleRow.append(el('span', 'lf-chip', t(lang, 'statusDone')));
       else if (isSusp) titleRow.append(el('span', 'lf-chip warn', t(lang, 'statusSuspended')));
       body.append(titleRow);
@@ -7687,7 +7854,7 @@ const panels = {
         let sponsorErr = '';
         let goalForm = null;
         let goalMsg = '';
-        const foldOpen = { help: false, sponsor: false, moodDetail: false, guide: false, townLife: false, festival: false };
+        const foldOpen = { help: false, sponsor: false, moodDetail: false, guide: false, townLife: false, festival: false, placeMeta: false };
 
         const headerSlot = el('div', null);
         const subBar = el('div', 'lf-sub-bar');
@@ -7708,7 +7875,11 @@ const panels = {
           if (!alive || !mountGuard.isActive() || !today || !acceptSchedule(snap)) return false;
           acceptTown(snap);
           currentToday = today;
-          renderScheduleTodayCard(scheduleTodayBox, today, modal, lang);
+          const liveCtx = {
+            activity: snap?.activity ?? lastSnap?.activity ?? null,
+            asleep: Boolean(snap?.asleep ?? lastSnap?.asleep),
+          };
+          renderScheduleTodayCard(scheduleTodayBox, today, modal, lang, liveCtx);
           return true;
         };
         const subLine = el('p', 'lf-sub', '实时观察需求、五维心情、意向与软节律；日常作息与去向由桌宠自己拿主意。');
@@ -7847,8 +8018,18 @@ const panels = {
         careBanner.hidden = true;
         const lightCondBox = el('div', 'lf-hero-chips');
         lightCondBox.hidden = true;
+        const glanceStrip = el('div', 'lf-airy-glance');
+        glanceStrip.setAttribute('data-airy-glance', '1');
+        const metaFold = el('details', 'lf-fold lf-meta-fold');
+        metaFold.setAttribute('data-fold-key', 'placeMeta');
+        const metaSum = el('summary', null);
+        const metaSumText = el('span', 'lf-meta-sum');
+        const metaHint = el('span', 'hint');
+        metaSum.append(metaSumText, metaHint);
         const note = el('div', 'lf-note lf-airy-meta');
         note.hidden = true;
+        metaFold.append(metaSum, note);
+        bindFoldState(metaFold, foldOpen, 'placeMeta', metaHint, t(lang, 'metaFoldExpand'), t(lang, 'metaFoldCollapse'));
         const festivalCard = el('details', 'lf-fold lf-festival-fold');
         festivalCard.hidden = true;
         festivalCard.setAttribute('data-lf-card', 'festival-banner');
@@ -7878,6 +8059,10 @@ const panels = {
           subTab = 'schedule';
           const refresh = refreshSchedule;
           if (lastSnap) render(lastSnap);
+          const tabBtn = subCapSlot.querySelector && subCapSlot.querySelector('[data-sub-tab="schedule"]');
+          if (tabBtn && typeof tabBtn.focus === 'function') {
+            try { tabBtn.focus({ preventScroll: true }); } catch { tabBtn.focus(); }
+          }
           refresh?.();
         });
         todayFoot.append(openSchedBtn);
@@ -8100,7 +8285,11 @@ const panels = {
             lightCondBox.append(el('span', 'lf-chip warn', `${c.text || c.id}（余 ${hrs}h）`));
           }
 
-          // 旅行 / 城门 / 节气 / 天气 / 当前活动 摘要条（放入左栏顶部，严分「此刻在哪」与「常驻主城」）
+          // 实时活动变动时也刷新时间线「进行中 / 接下来」配对（单源一致）
+          if (currentToday) {
+            renderScheduleTodayCard(scheduleTodayBox, currentToday, modal, lang, { activity: d.activity, asleep: Boolean(d.asleep) });
+          }
+          // 旅行 / 城门 / 节气 / 天气摘要（放入折叠 metaFold，不重复「正在：...」与顶栏进度）
           const effPlacePhase = effectivePanelPhase(d);
           const paintNote = (d) => {
             note.innerHTML = '';
@@ -8109,28 +8298,19 @@ const panels = {
                 ? `前往${d.journey.destinationCity || d.journey.to || '?'}途中`
                 : effPlacePhase === 'staying'
                   ? `${d.journey.city || '外地'}旅居中`
-                  : `常驻居家${d.street ? `·${d.street}` : ''}`)
+                  : `居家${d.street ? `·${d.street}` : ''}`)
               : `居家${d.street ? `·${d.street}` : ''}`;
-            const mainRow = el('div', 'lf-airy-meta-row');
-            const actText = (d.asleep)
-              ? '安睡中'
-              : (d.activity && d.activity.label)
-                ? `正在：${d.activity.label}`
-                : t(lang, 'idleNow');
-            mainRow.append(el('span', 'lf-airy-meta-main', actText));
-            mainRow.append(el('span', 'lf-airy-meta-sub', `此刻在：${placeNowTxt}`));
-            const wxBits = [];
-            if (d.solarTerm && d.solarTerm.name) wxBits.push(`节气·${d.solarTerm.name}`);
+            const sumBits = [placeNowTxt];
+            if (d.solarTerm && d.solarTerm.name) sumBits.push(d.solarTerm.name);
             if (d.weather && d.weather.sky) {
               const tNum = Number(d.weather.temperature);
-              wxBits.push(`${d.weather.sky}${Number.isFinite(tNum) ? ` ${Math.round(tNum)}°C` : ''}`);
+              sumBits.push(`${d.weather.sky}${Number.isFinite(tNum) ? ` ${Math.round(tNum)}°C` : ''}`);
             }
-            if (wxBits.length) mainRow.append(el('span', 'lf-airy-meta-sub', wxBits.join(' · ')));
             const hubRecNow = d.hubRecommendedUrl || (d.hub && d.hub.recommendedUrl) || '';
             const hubNeedNow = Boolean(hubRecNow && !d.hubConfigured && !(d.hub && d.hub.configured));
-            if (hubNeedNow) mainRow.append(el('span', 'lf-airy-meta-off', t(lang, 'hubUnlinked')));
-            else if (d.townConnected === false) mainRow.append(el('span', 'lf-airy-meta-off', t(lang, 'soloOffline')));
-            note.append(mainRow);
+            if (hubNeedNow) sumBits.push(t(lang, 'hubUnlinked'));
+            else if (d.townConnected === false) sumBits.push(t(lang, 'soloOffline'));
+            metaSumText.textContent = sumBits.join(' · ');
 
             const subBits = [];
             if (d.town && d.town.name) subBits.push(`主城：${d.town.name}`);
@@ -8155,9 +8335,40 @@ const panels = {
               const cleanBits = subBits.map((s) => String(s).trim().replace(/[。；\s]+$/, '')).filter(Boolean);
               note.append(el('div', 'lf-airy-meta-sub', cleanBits.join(' · ')));
             }
-            note.hidden = false;
+            note.hidden = subBits.length === 0;
+            metaFold.open = Boolean(foldOpen.placeMeta);
+            metaHint.textContent = metaFold.open ? t(lang, 'metaFoldCollapse') : t(lang, 'metaFoldExpand');
           };
           paintNote(d);
+
+          // 左栏「当前 / 下一项」轻预告（与右栏时间线同一单源配对，380/520 首屏直读）
+          glanceStrip.innerHTML = '';
+          const focusInfo = resolveScheduleFocus(currentToday?.items || [], { activity: d.activity, asleep: Boolean(d.asleep) });
+          const curRow = el('div', 'lf-airy-glance-row');
+          if (d.asleep) {
+            curRow.append(el('span', 'lf-airy-glance-k', t(lang, 'glanceCurrent')), el('span', 'lf-airy-glance-v', '安睡中'));
+          } else if (focusInfo.liveLabel) {
+            curRow.append(el('span', 'lf-airy-glance-k', t(lang, 'glanceCurrent')), el('span', 'lf-airy-glance-v', focusInfo.liveLabel));
+          } else {
+            curRow.append(el('span', 'lf-airy-glance-k', '此刻：'), el('span', 'lf-airy-glance-v', t(lang, 'idleNow')));
+          }
+          const nextRow = el('div', 'lf-airy-glance-row is-next');
+          nextRow.append(el('span', 'lf-airy-glance-k', t(lang, 'glanceNext')));
+          let nextVal = '';
+          if (focusInfo.nextIdx >= 0) {
+            const ni = focusInfo.sorted[focusInfo.nextIdx];
+            nextVal = `${ni.time ? `${ni.time} ` : ''}${ni.title || '—'}`;
+          } else if (focusInfo.ambiguous) {
+            nextVal = t(lang, 'glanceAmbiguous');
+          } else if (!focusInfo.sorted.length) {
+            nextVal = t(lang, 'glanceNoNext');
+          } else if (focusInfo.activeIdx >= 0) {
+            nextVal = t(lang, 'glanceRestDone');
+          } else {
+            nextVal = t(lang, 'glanceAllDone');
+          }
+          nextRow.append(el('span', 'lf-airy-glance-v', nextVal));
+          glanceStrip.append(curRow, nextRow);
 
           // 紧急待处理事项条（首屏外置，绝不藏进折叠；同屏去重不再在 rhythmCard 重复渲染）
           urgentStrip.innerHTML = '';
@@ -8339,7 +8550,7 @@ const panels = {
           const mInline = el('div', 'lf-airy-mood-inline');
           mInline.append(el('strong', 'lf-num', t(lang, 'moodSummaryFmt', { n: moodVal })), el('span', domToneCls, mf.dominantLabel || '安稳平静'));
           vHead.append(mInline);
-          vitalsMoodCard.append(vHead, note);
+          vitalsMoodCard.append(vHead, glanceStrip);
 
           const vList = el('div', 'lf-airy-vitals');
           for (const [vitalKey, v] of Object.entries(d.vitals || {})) {
@@ -8354,7 +8565,7 @@ const panels = {
             row.append(trk, el('span', 'n', String(v.value)));
             vList.append(row);
           }
-          vitalsMoodCard.append(vList);
+          vitalsMoodCard.append(vList, metaFold);
 
           const moodBox = el('div', 'lf-airy-mood-sec');
           const mTop = el('div', 'lf-mkt-head');
