@@ -319,7 +319,11 @@ test('RC-5: 市场/小店/信箱/拉取时间戳不污染 workKey 但更新 pane
 
   const beforePeek = await f.panelCareer({ passive: true, workOnly: true });
   const beforeFull = await f.panelCareer({ passive: true });
-  assert.deepEqual(Object.keys(beforePeek).sort(), ['snapshotAtMs', 'workKey', 'workOnly']);
+  assert.deepEqual(Object.keys(beforePeek).sort(), [
+    'activity', 'asleep', 'careerActivity', 'isSleeping',
+    'snapshotAtMs', 'travelWorkout', 'workKey', 'workOnly',
+    'workoutCooldownMinutes', 'workoutCooldownUntil',
+  ]);
 
   // 模拟市场、小店、信箱、公告、城镇拉取时间戳与 townPayCache.at 变化
   f.w.marketCacheRev += 5;
