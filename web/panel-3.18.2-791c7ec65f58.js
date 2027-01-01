@@ -2216,7 +2216,7 @@ body.dark,
   color: var(--state-ok-text);
 }
 .lf-airy-glance-row.is-next .lf-airy-glance-k {
-  color: var(--reed-primary);
+  color: var(--state-ok-text);
 }
 .lf-airy-glance-v {
   min-width: 0;
