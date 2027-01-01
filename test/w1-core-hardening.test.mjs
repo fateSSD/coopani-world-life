@@ -37,7 +37,7 @@ async function mkWorld(options = {}, dir = mkdtempSync(join(tmpdir(), 'w1-hard-'
     cfg: {
       ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin',
       curiosityHeartbeatMode: 'active', curiosityDailyCap: 5,
-      curiosityDailyBudgetUsd: 0.35, curiositySingleSpendCap: 30,
+      curiosityDailyBudgetUsd: 0, curiositySingleSpendCap: 30,
       curiosityDailySpendCap: 60, dlcEstateEnabled: true,
       dlcCareerAcademyEnabled: true, dlcCompanionEnabled: true,
       ...options,

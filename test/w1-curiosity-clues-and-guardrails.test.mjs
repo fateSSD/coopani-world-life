@@ -36,7 +36,7 @@ async function startWorld(dir, clockRef, overrides = {}, host = null) {
     cfg: {
       ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin',
       curiosityHeartbeatMode: 'active', curiosityDailyCap: 3,
-      curiosityDailyBudgetUsd: 0.35, curiositySingleSpendCap: 30,
+      curiosityDailyBudgetUsd: 0, curiositySingleSpendCap: 30,
       ...overrides,
     },
     dataDir: dir, botName: '测试鱼', now: () => clockRef.now,

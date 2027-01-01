@@ -15,6 +15,7 @@
  */
 import { createHash } from 'node:crypto';
 import {
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -128,6 +129,8 @@ export interface WorkshopCatalog {
   photos: ModPhotoBlock[];
   warnings: string[];
   degradedPhotos: { nsId: string; title: string; reason: string }[];
+  migrationStatus?: ModsRootStatus;
+  migrationBlocked?: boolean;
 }
 
 export interface OnlineCatalogPackEntry {
@@ -166,18 +169,306 @@ function atomicWriteText(targetPath: string, content: string): void {
 export const MODS_DIR_NAME = 'life-mods';
 const LEGACY_MODS_DIR_NAME = 'mods';
 
-export function modsRootDir(dataDir: string): string {
-  const target = join(dataDir, MODS_DIR_NAME);
-  const legacy = join(dataDir, LEGACY_MODS_DIR_NAME);
-  if (!existsSync(target) && existsSync(legacy)) {
-    try {
-      const st = lstatSync(legacy);
-      if (!st.isSymbolicLink() && st.isDirectory()) {
-        renameSync(legacy, target);
-      }
-    } catch { /* 旧目录迁移失败不阻断读取 */ }
+export type ModsRootStatus = 'ready_new' | 'empty_none' | 'migration_blocked' | 'dual_root';
+
+export interface ModsRootResolution {
+  status: ModsRootStatus;
+  readDir: string;
+  writeDir: string | null;
+  targetDir: string;
+  legacyDir: string;
+  blockedReason?: string;
+  warnings: string[];
+}
+
+function isRealNormalDir(dirPath: string): boolean {
+  try {
+    const st = lstatSync(dirPath);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch {
+    return false;
   }
-  return target;
+}
+
+function readRawEnabledPacks(filePath: string): Record<string, { enabled: boolean; updatedAtMs: number }> {
+  const packs: Record<string, { enabled: boolean; updatedAtMs: number }> = Object.create(null);
+  if (!existsSync(filePath)) return packs;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<EnabledPacksFile>;
+    if (parsed.packs && typeof parsed.packs === 'object' && !Array.isArray(parsed.packs)) {
+      for (const [k, v] of Object.entries(parsed.packs)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        if (!MOD_ID_RE.test(k) && k !== PERSONAL_NOTEBOOK_MOD_ID) continue;
+        if (!v || typeof v !== 'object') continue;
+        packs[k] = {
+          enabled: (v as { enabled?: unknown }).enabled !== false,
+          updatedAtMs: Number((v as { updatedAtMs?: unknown }).updatedAtMs) || 0,
+        };
+      }
+    }
+  } catch { /* ignore */ }
+  return packs;
+}
+
+function isEmptyWorkshopShell(dirPath: string): boolean {
+  if (!isRealNormalDir(dirPath)) return false;
+  try {
+    const entries = readdirSync(dirPath, { withFileTypes: true });
+    for (const e of entries) {
+      if (e.name.startsWith('.')) continue;
+      if (e.isDirectory()) return false;
+      if (e.name === 'enabled.json') {
+        const packs = readRawEnabledPacks(join(dirPath, 'enabled.json'));
+        if (Object.keys(packs).length > 0) return false;
+      } else if (e.name !== 'catalog-cache.json') {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function canonicalRecipeCompare(a: ModCustomRecipeRaw, b: ModCustomRecipeRaw): boolean {
+  const norm = (r: ModCustomRecipeRaw) => JSON.stringify({
+    id: r.id,
+    kind: r.kind,
+    station: r.station ?? '',
+    name: r.name,
+    tier: r.tier,
+    ingredients: r.ingredients,
+    materialCostOwnCash: r.materialCostOwnCash ?? 0,
+    baseSellPrice: r.baseSellPrice ?? 0,
+    effects: r.effects ?? {},
+    storyNote: r.storyNote ?? '',
+  });
+  return norm(a) === norm(b);
+}
+
+function reconcileDualPersonalNotebooks(targetRoot: string, legacyRoot: string): string[] {
+  const warnings: string[] = [];
+  const legacyFile = join(legacyRoot, PERSONAL_NOTEBOOK_MOD_ID, 'recipes.json');
+  if (!existsSync(legacyFile)) return warnings;
+  const targetDir = join(targetRoot, PERSONAL_NOTEBOOK_MOD_ID);
+  const targetFile = join(targetDir, 'recipes.json');
+  const targetManifest = join(targetDir, 'manifest.json');
+  const legacyManifest = join(legacyRoot, PERSONAL_NOTEBOOK_MOD_ID, 'manifest.json');
+
+  let legacyRecipes: ModCustomRecipeRaw[] = [];
+  try {
+    const parsed = JSON.parse(readFileSync(legacyFile, 'utf8'));
+    if (Array.isArray(parsed?.recipes)) legacyRecipes = parsed.recipes;
+  } catch {
+    return warnings;
+  }
+  if (!legacyRecipes.length) return warnings;
+
+  let targetRecipes: ModCustomRecipeRaw[] = [];
+  if (existsSync(targetFile)) {
+    try {
+      const parsed = JSON.parse(readFileSync(targetFile, 'utf8'));
+      if (Array.isArray(parsed?.recipes)) targetRecipes = parsed.recipes;
+    } catch {
+      targetRecipes = [];
+    }
+  }
+
+  let changed = false;
+  const existingIds = new Set(targetRecipes.map((r) => String(r.id)));
+  for (const lr of legacyRecipes) {
+    const lid = String(lr?.id || '').trim();
+    if (!lid) continue;
+    const match = targetRecipes.find((r) => String(r.id) === lid);
+    if (!match) {
+      targetRecipes.push(lr);
+      existingIds.add(lid);
+      changed = true;
+    } else if (!canonicalRecipeCompare(match, lr)) {
+      let conflictId = `${lid}_legacy_copy`;
+      let seq = 2;
+      while (existingIds.has(conflictId)) {
+        conflictId = `${lid}_legacy_copy_${seq++}`;
+      }
+      const alreadyCopied = targetRecipes.some((r) => canonicalRecipeCompare(r, { ...lr, id: r.id, storyNote: r.storyNote }));
+      if (!alreadyCopied) {
+        const conflictCopy: ModCustomRecipeRaw = {
+          ...lr,
+          id: conflictId,
+          name: `${String(lr.name || lid).slice(0, 12)}（旧本副本）`,
+          storyNote: `${lr.storyNote ? `${lr.storyNote} ` : ''}[旧目录 mods 同编号「${lid}」冲突副本，请挑选保留]`.trim(),
+        };
+        targetRecipes.push(conflictCopy);
+        existingIds.add(conflictId);
+        changed = true;
+        warnings.push(`个人笔记本检测到旧目录 mods 与新目录 life-mods 存在同编号「${lid}」冲突配方，已保留旧副本「${conflictId}」供挑选，未静默覆盖。`);
+      }
+    }
+  }
+
+  if (changed) {
+    try {
+      mkdirSync(targetDir, { recursive: true });
+      if (!existsSync(targetManifest)) {
+        if (existsSync(legacyManifest)) {
+          writeFileSync(targetManifest, readFileSync(legacyManifest, 'utf8'), 'utf8');
+        } else {
+          atomicWriteText(targetManifest, JSON.stringify({
+            schemaVersion: 1,
+            modId: PERSONAL_NOTEBOOK_MOD_ID,
+            name: '个人自创私房笔记本',
+            version: '1.0.0',
+            author: '大肥鱼',
+          }, null, 2));
+        }
+      }
+      atomicWriteText(targetFile, JSON.stringify({
+        schemaVersion: 1,
+        modId: PERSONAL_NOTEBOOK_MOD_ID,
+        recipes: targetRecipes,
+      }, null, 2));
+    } catch (err) {
+      warnings.push(`合并旧目录个人笔记本失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return warnings;
+}
+
+function reconcileDualWorkshopRoots(targetRoot: string, legacyRoot: string): string[] {
+  const warnings: string[] = [];
+  const legacyEnabled = readRawEnabledPacks(join(legacyRoot, 'enabled.json'));
+  const targetEnabledFile = join(targetRoot, 'enabled.json');
+  const targetEnabled = readRawEnabledPacks(targetEnabledFile);
+  let enabledChanged = false;
+  for (const [k, v] of Object.entries(legacyEnabled)) {
+    if (!(k in targetEnabled)) {
+      targetEnabled[k] = v;
+      enabledChanged = true;
+    } else if (targetEnabled[k].enabled !== v.enabled) {
+      warnings.push(`工坊开关「${k}」在旧目录 mods 与新目录 life-mods 状态不一致，已保留新目录设置，未静默覆盖。`);
+    }
+  }
+  if (enabledChanged) {
+    try {
+      atomicWriteText(targetEnabledFile, JSON.stringify({ schemaVersion: 1, packs: targetEnabled }, null, 2));
+    } catch { /* ignore */ }
+  }
+
+  warnings.push(...reconcileDualPersonalNotebooks(targetRoot, legacyRoot));
+
+  try {
+    const legacyEntries = readdirSync(legacyRoot, { withFileTypes: true });
+    for (const ent of legacyEntries) {
+      if (ent.name.startsWith('.') || !ent.isDirectory()) continue;
+      if (ent.name === PERSONAL_NOTEBOOK_MOD_ID) continue;
+      const src = join(legacyRoot, ent.name);
+      const dst = join(targetRoot, ent.name);
+      if (!existsSync(dst)) {
+        try {
+          renameSync(src, dst);
+        } catch {
+          try {
+            cpSync(src, dst, { recursive: true, errorOnExist: true });
+          } catch (cpErr) {
+            warnings.push(`旧目录独有工坊包「${ent.name}」暂未能迁入 life-mods：${cpErr instanceof Error ? cpErr.message : String(cpErr)}`);
+          }
+        }
+      } else {
+        warnings.push(`检测到旧目录 mods 与新目录 life-mods 同名工坊包「${ent.name}」，已保留新目录版本，未静默覆盖。`);
+      }
+    }
+  } catch { /* ignore */ }
+
+  return warnings;
+}
+
+export function resolveModsRoot(dataDir: string): ModsRootResolution {
+  const targetDir = join(dataDir, MODS_DIR_NAME);
+  const legacyDir = join(dataDir, LEGACY_MODS_DIR_NAME);
+  const targetExists = existsSync(targetDir);
+  const legacyExists = existsSync(legacyDir);
+
+  if (!targetExists && !legacyExists) {
+    return { status: 'empty_none', readDir: targetDir, writeDir: targetDir, targetDir, legacyDir, warnings: [] };
+  }
+  if (targetExists && !legacyExists) {
+    return { status: 'ready_new', readDir: targetDir, writeDir: targetDir, targetDir, legacyDir, warnings: [] };
+  }
+
+  const legacyIsDir = isRealNormalDir(legacyDir);
+  if (!legacyIsDir) {
+    return {
+      status: targetExists ? 'ready_new' : 'empty_none',
+      readDir: targetDir,
+      writeDir: targetDir,
+      targetDir,
+      legacyDir,
+      warnings: [],
+    };
+  }
+
+  if (!targetExists) {
+    try {
+      renameSync(legacyDir, targetDir);
+      return { status: 'ready_new', readDir: targetDir, writeDir: targetDir, targetDir, legacyDir, warnings: [] };
+    } catch (err) {
+      if (!existsSync(legacyDir) && existsSync(targetDir)) {
+        return { status: 'ready_new', readDir: targetDir, writeDir: targetDir, targetDir, legacyDir, warnings: [] };
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      const blockedReason = `旧工坊目录 mods 暂被占用或只读（${msg}），尚未完成向 life-mods 迁移；已暂以只读方式兼容旧目录，解除占用重启后将自动补迁。`;
+      return {
+        status: 'migration_blocked',
+        readDir: legacyDir,
+        writeDir: null,
+        targetDir,
+        legacyDir,
+        blockedReason,
+        warnings: [blockedReason],
+      };
+    }
+  }
+
+  if (isRealNormalDir(targetDir) && isEmptyWorkshopShell(targetDir) && !isEmptyWorkshopShell(legacyDir)) {
+    try {
+      rmSync(targetDir, { recursive: true, force: true });
+      renameSync(legacyDir, targetDir);
+      return { status: 'ready_new', readDir: targetDir, writeDir: targetDir, targetDir, legacyDir, warnings: [] };
+    } catch (err) {
+      if (!existsSync(legacyDir) && existsSync(targetDir)) {
+        return { status: 'ready_new', readDir: targetDir, writeDir: targetDir, targetDir, legacyDir, warnings: [] };
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      const blockedReason = `检测到空目录 life-mods 遮蔽旧工坊 mods，且迁移暂受阻（${msg}）；已暂以只读方式回退旧目录，请解除占用后重试。`;
+      return {
+        status: 'migration_blocked',
+        readDir: legacyDir,
+        writeDir: null,
+        targetDir,
+        legacyDir,
+        blockedReason,
+        warnings: [blockedReason],
+      };
+    }
+  }
+
+  if (isEmptyWorkshopShell(legacyDir)) {
+    return { status: 'ready_new', readDir: targetDir, writeDir: targetDir, targetDir, legacyDir, warnings: [] };
+  }
+
+  const dualWarnings = reconcileDualWorkshopRoots(targetDir, legacyDir);
+  return {
+    status: 'dual_root',
+    readDir: targetDir,
+    writeDir: targetDir,
+    targetDir,
+    legacyDir,
+    warnings: dualWarnings,
+  };
+}
+
+export function modsRootDir(dataDir: string): string {
+  return resolveModsRoot(dataDir).readDir;
 }
 
 const MAX_CATALOG_BYTES = 2 * 1024 * 1024;
@@ -320,30 +611,23 @@ async function fetchWithSafeRedirectsAndLimit(
 }
 
 export function readEnabledMap(dataDir: string): EnabledPacksFile {
-  const file = join(modsRootDir(dataDir), 'enabled.json');
-  if (!existsSync(file)) return { schemaVersion: 1, packs: {} };
-  try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<EnabledPacksFile>;
-    const packs: Record<string, { enabled: boolean; updatedAtMs: number }> = Object.create(null);
-    if (parsed.packs && typeof parsed.packs === 'object' && !Array.isArray(parsed.packs)) {
-      for (const [k, v] of Object.entries(parsed.packs)) {
-        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-        if (!MOD_ID_RE.test(k) && k !== PERSONAL_NOTEBOOK_MOD_ID) continue;
-        if (!v || typeof v !== 'object') continue;
-        packs[k] = {
-          enabled: (v as { enabled?: unknown }).enabled !== false,
-          updatedAtMs: Number((v as { updatedAtMs?: unknown }).updatedAtMs) || 0,
-        };
-      }
+  const rootRes = resolveModsRoot(dataDir);
+  const packs = readRawEnabledPacks(join(rootRes.readDir, 'enabled.json'));
+  if (rootRes.status === 'dual_root') {
+    const legacyPacks = readRawEnabledPacks(join(rootRes.legacyDir, 'enabled.json'));
+    for (const [k, v] of Object.entries(legacyPacks)) {
+      if (!(k in packs)) packs[k] = v;
     }
-    return { schemaVersion: 1, packs };
-  } catch {
-    return { schemaVersion: 1, packs: {} };
   }
+  return { schemaVersion: 1, packs };
 }
 
 export function writeEnabledMap(dataDir: string, data: EnabledPacksFile): void {
-  const file = join(modsRootDir(dataDir), 'enabled.json');
+  const rootRes = resolveModsRoot(dataDir);
+  if (!rootRes.writeDir) {
+    throw new Error(rootRes.blockedReason || '旧工坊目录迁移受阻，暂不允许写入新开关表。');
+  }
+  const file = join(rootRes.writeDir, 'enabled.json');
   atomicWriteText(file, JSON.stringify({ schemaVersion: 1, packs: data.packs }, null, 2));
 }
 
@@ -416,7 +700,8 @@ export function loadWorkshopCatalog(
   ingredientPriceLookup?: (id: string) => number,
   opts?: { coreVersion?: string },
 ): WorkshopCatalog {
-  const modsRoot = modsRootDir(dataDir);
+  const rootRes = resolveModsRoot(dataDir);
+  const modsRoot = rootRes.readDir;
   const mods: ModManifest[] = [];
   const installedPacks: InstalledWorkshopPack[] = [];
   const cities: ModCityDef[] = [];
@@ -425,11 +710,15 @@ export function loadWorkshopCatalog(
   const recipes: ModCustomRecipe[] = [];
   const furniture: ModFurnitureDef[] = [];
   const photos: ModPhotoBlock[] = [];
-  const warnings: string[] = [];
+  const warnings: string[] = [...rootRes.warnings];
   const degradedPhotos: { nsId: string; title: string; reason: string }[] = [];
 
   if (!existsSync(modsRoot)) {
-    return { mods, installedPacks, cities, specialties, jobs, recipes, furniture, photos, warnings, degradedPhotos };
+    return {
+      mods, installedPacks, cities, specialties, jobs, recipes, furniture, photos, warnings, degradedPhotos,
+      migrationStatus: rootRes.status,
+      migrationBlocked: rootRes.status === 'migration_blocked',
+    };
   }
 
   let dirNames: string[] = [];
@@ -574,7 +863,7 @@ export function loadWorkshopCatalog(
     }
   }
 
-  if (enabledDirty) {
+  if (enabledDirty && rootRes.writeDir) {
     try {
       writeEnabledMap(dataDir, enabledMap);
     } catch { /* 只读环境兜底忽略 */ }
@@ -591,6 +880,8 @@ export function loadWorkshopCatalog(
     photos,
     warnings,
     degradedPhotos,
+    migrationStatus: rootRes.status,
+    migrationBlocked: rootRes.status === 'migration_blocked',
   };
 }
 
@@ -606,7 +897,11 @@ export function toggleWorkshopPack(
   if (!MOD_ID_RE.test(id) && id !== PERSONAL_NOTEBOOK_MOD_ID) {
     return { ok: false, reason: `无效的风物包 ID：${id}` };
   }
-  const modDir = join(modsRootDir(dataDir), id);
+  const rootRes = resolveModsRoot(dataDir);
+  if (!rootRes.writeDir) {
+    return { ok: false, reason: rootRes.blockedReason || '旧工坊目录迁移受阻，请解除占用后重试切换。' };
+  }
+  const modDir = join(rootRes.writeDir, id);
   if (!existsSync(modDir)) {
     return { ok: false, reason: `未找到已安装的风物包「${id}」。` };
   }
@@ -627,7 +922,11 @@ export function uninstallWorkshopPack(
   if (!MOD_ID_RE.test(id)) {
     return { ok: false, reason: `无效的风物包 ID：${id}` };
   }
-  const root = resolve(modsRootDir(dataDir));
+  const rootRes = resolveModsRoot(dataDir);
+  if (!rootRes.writeDir) {
+    return { ok: false, reason: rootRes.blockedReason || '旧工坊目录迁移受阻，请解除占用后重试卸载。' };
+  }
+  const root = resolve(rootRes.writeDir);
   const targetDir = resolve(root, id);
   if (!targetDir.startsWith(root + sep)) {
     return { ok: false, reason: '目标路径越界，已拒绝卸载。' };
@@ -701,7 +1000,11 @@ export function installWorkshopZip(input: {
     return { ok: false, reason: parsed.error || '压缩包未通过安全校验。' };
   }
 
-  const modsRoot = modsRootDir(input.dataDir);
+  const rootRes = resolveModsRoot(input.dataDir);
+  if (!rootRes.writeDir) {
+    return { ok: false, reason: rootRes.blockedReason || '旧工坊目录迁移受阻，请解除占用后再安装风物包。' };
+  }
+  const modsRoot = rootRes.writeDir;
   const stagingRoot = join(modsRoot, '.staging');
   const tmpId = `stage-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const stageDir = join(stagingRoot, tmpId);
@@ -927,15 +1230,18 @@ export async function fetchWorkshopCatalog(opts: {
     const packs = normOnlineCatalogPacks(json?.packs);
     const cachedAtMs = Date.now();
     try {
-      atomicWriteText(
-        join(modsRootDir(opts.dataDir), 'catalog-cache.json'),
-        JSON.stringify({
-          schemaVersion: 1,
-          cachedAtMs,
-          generatedAt: typeof json?.generatedAt === 'string' ? json.generatedAt : new Date(cachedAtMs).toISOString(),
-          packs,
-        }, null, 2),
-      );
+      const cacheRoot = resolveModsRoot(opts.dataDir);
+      if (cacheRoot.writeDir) {
+        atomicWriteText(
+          join(cacheRoot.writeDir, 'catalog-cache.json'),
+          JSON.stringify({
+            schemaVersion: 1,
+            cachedAtMs,
+            generatedAt: typeof json?.generatedAt === 'string' ? json.generatedAt : new Date(cachedAtMs).toISOString(),
+            packs,
+          }, null, 2),
+        );
+      }
     } catch { /* ignore */ }
     return {
       ok: true,
@@ -1048,9 +1354,17 @@ export function savePersonalNotebookRecipe(input: {
   knownIngredientIds: ReadonlySet<string>;
   ingredientPriceLookup?: (id: string) => number;
 }): { ok: boolean; reason?: string; saved?: ModCustomRecipe; warnings?: string[] } {
-  const modDir = join(input.dataDir, 'mods', PERSONAL_NOTEBOOK_MOD_ID);
+  const rootRes = resolveModsRoot(input.dataDir);
+  if (rootRes.status === 'migration_blocked' || !rootRes.writeDir) {
+    return {
+      ok: false,
+      reason: rootRes.blockedReason || '旧工坊目录 mods 暂被占用或只读，尚未完成向 life-mods 迁移；为防配方分叉丢失，本次未写入，请解除占用后重试。',
+    };
+  }
+  const modDir = join(rootRes.writeDir, PERSONAL_NOTEBOOK_MOD_ID);
   const recipesFile = join(modDir, 'recipes.json');
   const manifestFile = join(modDir, 'manifest.json');
+  const mergeWarnings = [...rootRes.warnings];
 
   let existing: ModCustomRecipeRaw[] = [];
   if (existsSync(recipesFile)) {
@@ -1120,23 +1434,39 @@ export function savePersonalNotebookRecipe(input: {
     }
   }
 
-  mkdirSync(modDir, { recursive: true });
-  if (!existsSync(manifestFile)) {
-    writeFileSync(manifestFile, JSON.stringify({
+  try {
+    mkdirSync(modDir, { recursive: true });
+    if (!existsSync(manifestFile)) {
+      atomicWriteText(manifestFile, JSON.stringify({
+        schemaVersion: 1,
+        modId: PERSONAL_NOTEBOOK_MOD_ID,
+        name: '个人自创私房笔记本',
+        version: '1.0.0',
+        author: '大肥鱼',
+      }, null, 2));
+    }
+    atomicWriteText(recipesFile, JSON.stringify({
       schemaVersion: 1,
       modId: PERSONAL_NOTEBOOK_MOD_ID,
-      name: '个人自创私房笔记本',
-      version: '1.0.0',
-      author: '大肥鱼',
-    }, null, 2), 'utf8');
+      recipes: existing,
+    }, null, 2));
+    const verifyParsed = JSON.parse(readFileSync(recipesFile, 'utf8')) as { recipes?: ModCustomRecipeRaw[] };
+    const hit = Array.isArray(verifyParsed?.recipes)
+      ? verifyParsed.recipes.find((r) => String(r?.id) === saved.id)
+      : undefined;
+    if (
+      !hit
+      || hit.name !== saved.name
+      || Number(hit.baseSellPrice ?? 0) !== Number(saved.baseSellPrice ?? 0)
+      || Number(hit.materialCostOwnCash ?? 0) !== Number(saved.materialCostOwnCash ?? 0)
+    ) {
+      return { ok: false, reason: `自创配方「${saved.name}」写入后复读校验不一致，请检查目录权限后重试。` };
+    }
+  } catch (err) {
+    return { ok: false, reason: `保存自创配方失败：${err instanceof Error ? err.message : String(err)}` };
   }
-  writeFileSync(recipesFile, JSON.stringify({
-    schemaVersion: 1,
-    modId: PERSONAL_NOTEBOOK_MOD_ID,
-    recipes: existing,
-  }, null, 2), 'utf8');
 
-  return { ok: true, saved, warnings: check.warnings };
+  return { ok: true, saved, warnings: [...mergeWarnings, ...check.warnings] };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1344,6 +1674,7 @@ export function reconcileWorkshopCityFallback(
   catalog: WorkshopCatalog,
   nowMs: number,
 ): { fellBack: boolean; oldCityId?: string } {
+  if (catalog.migrationBlocked) return { fellBack: false };
   const curId = String(state.workshopTownId ?? '').trim();
   if (!curId) return { fellBack: false };
   const liveCity = catalog.cities.find((c) => c.nsId === curId || c.id === curId || c.name === curId);

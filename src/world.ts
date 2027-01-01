@@ -3730,6 +3730,11 @@ export class LifeWorld implements World {
   private pickingWindow = false;
   private windowRevision = 0;
   private recentConversation: number[] = [];
+  private lastExplicitPanelActionMs = 0;
+  private explicitPanelActionsCount = 0;
+  private amapKeyWriteError = '';
+  private workshopMigrationWarnedAtMs = 0;
+  private shadowLogWarnedAtMs = 0;
 
   private marketPending(key: string): boolean {
     for (const a of this.deliveryAttempts.values()) {
@@ -5139,8 +5144,8 @@ export class LifeWorld implements World {
   }
 
   private resolveAmapKey(): string {
-    return String(this.runtimeAmapKey || '').trim()
-      || String(this.cfg.amapKey || '').trim()
+    return String(this.cfg.amapKey || '').trim()
+      || String(this.runtimeAmapKey || '').trim()
       || String(this.opts.keys?.read('LIFE_AMAP_KEY') || '').trim()
       || String(this.opts.secret?.('LIFE_AMAP_KEY') || '').trim()
       || String(process.env.LIFE_AMAP_KEY || '').trim()
@@ -5149,16 +5154,31 @@ export class LifeWorld implements World {
       || String(process.env.JOURNEY_AMAP_KEY || '').trim();
   }
 
-  private adoptAmapKeyIfConfigured(): void {
+  private adoptAmapKeyIfConfigured(opts?: { fromHotReload?: boolean }): boolean {
     const entered = String(this.cfg.amapKey ?? '').trim();
-    if (!entered) return;
-    if (this.opts.keys?.write) {
-      try {
-        this.opts.keys.write('LIFE_AMAP_KEY', entered);
-        this.runtimeAmapKey = entered;
-        this.opts.persist?.({ amapKey: '' });
-        (this.cfg as unknown as Record<string, unknown>).amapKey = '';
-      } catch { /* 写入宿主密钥库失败时保留原值避免功能中断 */ }
+    if (!entered) {
+      this.amapKeyWriteError = '';
+      return false;
+    }
+    if (!this.opts.keys?.write) {
+      this.runtimeAmapKey = entered;
+      return false;
+    }
+    try {
+      this.opts.keys.write('LIFE_AMAP_KEY', entered);
+      this.runtimeAmapKey = entered;
+      this.amapKeyWriteError = '';
+      this.opts.persist?.({ amapKey: '' });
+      (this.cfg as unknown as Record<string, unknown>).amapKey = '';
+      if (opts?.fromHotReload) {
+        this.log?.info('模拟鱼生：高德天气 Key 已热更移交宿主密钥存储并清空明文配置。');
+      }
+      return true;
+    } catch {
+      // 严禁在报错或日志中输出任何密钥原文；保留配置待下次重试
+      this.amapKeyWriteError = '高德天气 Key 移交宿主密钥存储失败，已暂留配置等待下次重试（请检查宿主权限）。';
+      this.log?.warn(`模拟鱼生：${this.amapKeyWriteError}`);
+      return false;
     }
   }
 
@@ -5944,7 +5964,7 @@ export class LifeWorld implements World {
             });
             if (!blockedIds.has(ev.id)) {
               if (!isAsleep(this.state, now)) {
-                await this.push('life.market', msg, 'debounce');
+                await this.push('life.market', msg, 'debounce', { tags: ['snapshot'] });
                 if (!isCurrent()) return;
               } else {
                 this.pushMarketDeferred(`market-inbox:${ev.id}`, msg);
@@ -5967,7 +5987,7 @@ export class LifeWorld implements World {
             });
             if (!blockedIds.has(ev.id)) {
               if (!isAsleep(this.state, now)) {
-                await this.push('life.market', msg, 'debounce');
+                await this.push('life.market', msg, 'debounce', { tags: ['snapshot'] });
                 if (!isCurrent()) return;
               } else {
                 this.pushMarketDeferred(`market-inbox:${ev.id}`, msg);
@@ -5982,7 +6002,7 @@ export class LifeWorld implements World {
             const ticketName = sanitizeExternalText(ev.payload?.ticketName || theme) || theme;
             const msg = `${performerName}已应征「${shopName}」的「${theme}」驻唱招募，门票「${ticketName}」已自动挂上货架。`;
             if (!isAsleep(this.state, now)) {
-              await this.push('life.market', msg, 'debounce');
+              await this.push('life.market', msg, 'debounce', { tags: ['snapshot'] });
               if (!isCurrent()) return;
             } else {
               this.pushMarketDeferred(`market-inbox:${ev.id}`, msg);
@@ -6003,7 +6023,7 @@ export class LifeWorld implements World {
             });
             if (!blockedIds.has(ev.id)) {
               if (!isAsleep(this.state, now)) {
-                await this.push('life.market', msg, 'debounce');
+                await this.push('life.market', msg, 'debounce', { tags: ['snapshot'] });
                 if (!isCurrent()) return;
               } else {
                 this.pushMarketDeferred(`market-inbox:${ev.id}`, msg);
@@ -7689,7 +7709,15 @@ export class LifeWorld implements World {
 
   /* ---------------- 互动记录（严守宿主隔离，零文件读取 session-main.jsonl） ---------------- */
 
-  /** 面板主动交互或外部显式操作时记录本 World 内的互动与来访时间。 */
+  /** 面板显式交互记录（严格排除被动刷新/轮询；不冒充宿主对话，绝不用于解除闲暇付款保护）。 */
+  private recordExplicitPanelAction(now: Date): void {
+    const nowMs = now.getTime();
+    this.lastExplicitPanelActionMs = Math.max(this.lastExplicitPanelActionMs, nowMs);
+    this.explicitPanelActionsCount += 1;
+    this.recentConversation = [...this.recentConversation.slice(-2), nowMs];
+  }
+
+  /** 外部显式操作时记录本 World 内的互动时间（不读取宿主 session-main.jsonl）。 */
   private recordDirectInteraction(now: Date): void {
     const nowMs = now.getTime();
     this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, nowMs);
@@ -7907,8 +7935,9 @@ export class LifeWorld implements World {
     }
     if (this.cfg.dlcCompanionEnabled && this.syncStyleProfileFromJourney(now)) this.stateSaveDirty = true;
     this.tickOfflineConsignmentNpc(now);
+    const adoptedAmap = this.adoptAmapKeyIfConfigured({ fromHotReload: true });
     const weatherCfgKey = this.weatherCfgKey();
-    if (this.lastWeatherCfgKey !== null && weatherCfgKey !== this.lastWeatherCfgKey) {
+    if (adoptedAmap || (this.lastWeatherCfgKey !== null && weatherCfgKey !== this.lastWeatherCfgKey)) {
       this.lastWeatherCfgKey = weatherCfgKey;
       this.externalWeather = null;
       this.externalWeatherError = '';
@@ -9646,6 +9675,7 @@ export class LifeWorld implements World {
       this.recentConversation[this.recentConversation.length - 1] ?? 0,
       this.lastHumanSessionMs,
       this.lastHumanAvoidanceMs,
+      this.lastExplicitPanelActionMs,
     );
     return Math.max(this.lastToolInteractionMs, lastUserMs, this.lastCuriosityEventMs);
   }
@@ -9742,7 +9772,8 @@ export class LifeWorld implements World {
       duoClues,
       state: cState,
       config: cfg,
-      dailyUsageUsd: usage.spentUsd,
+      dailyUsageUsd: usage.totalCostUsd,
+      usageAvailable: usage.available,
       pendingToday,
     });
 
@@ -9756,20 +9787,23 @@ export class LifeWorld implements World {
         ? 'shadow_hit'
         : res.code === 'ACTIVE_READY'
           ? 'active_queued'
-          : res.code === 'BUDGET_PAUSED'
-            ? 'budget_paused'
-            : res.code === 'CAP_REACHED'
-              ? 'cap_reached'
-              : 'silent',
+          : res.code === 'LEGACY_BUDGET_PAUSED'
+            ? 'legacy_budget_paused'
+            : res.code === 'BUDGET_PAUSED'
+              ? 'budget_paused'
+              : res.code === 'CAP_REACHED'
+                ? 'cap_reached'
+                : 'silent',
       reason: res.reason,
       comfortScore: res.comfortScore,
       curiosityScore: res.curiosityScore,
       ...(res.topicKey ? { topicKey: res.topicKey } : {}),
       ...(res.topicLabel ? { topicLabel: res.topicLabel } : {}),
       dailyUsdSpent: res.dailyUsdSpent,
+      usageAvailable: res.usageAvailable,
     };
 
-    if (res.code === 'HEARTBEAT_SILENT' || res.code === 'BUDGET_PAUSED' || res.code === 'CAP_REACHED') {
+    if (res.code === 'HEARTBEAT_SILENT' || res.code === 'BUDGET_PAUSED' || res.code === 'LEGACY_BUDGET_PAUSED' || res.code === 'CAP_REACHED') {
       bumpCuriosityDayCount(cState, 'filteredToday');
       return;
     }
@@ -9783,7 +9817,7 @@ export class LifeWorld implements World {
         bumpCuriosityDayCount(cState, 'shadowHitsToday');
         this.lastCuriosityShadowKey = shadowSig;
         this.lastCuriosityShadowAtMs = nowMs;
-        appendCuriosityShadowLog(this.opts.dataDir, {
+        const wroteShadow = appendCuriosityShadowLog(this.opts.dataDir, {
           ts: now.toISOString(),
           localDateKey: hm.dateKey,
           localClock,
@@ -9796,6 +9830,10 @@ export class LifeWorld implements World {
           estimatedDailyUsd: res.dailyUsdSpent,
           observation: res.observation,
         });
+        if (!wroteShadow && nowMs - this.shadowLogWarnedAtMs >= 10 * 60_000) {
+          this.shadowLogWarnedAtMs = nowMs;
+          this.log?.warn('模拟鱼生：闲暇影子观察日志写入或迁移受阻，已保留旧日志待下次重试。');
+        }
       }
       return;
     }
@@ -9836,7 +9874,8 @@ export class LifeWorld implements World {
         if (deliveredToday >= curCfg.dailyCap) return null;
         if (curCfg.dailyBudgetUsd > 0) {
           const curUsage = this.curiosityUsageNow(cur, curHm, curJ);
-          if (curUsage.spentUsd >= curCfg.dailyBudgetUsd) return null;
+          if (!curUsage.available && !cState?.budgetNoticeAcked) return null;
+          if (curUsage.available && (curUsage.totalCostUsd ?? 0) >= curCfg.dailyBudgetUsd) return null;
         }
         const lastInteraction = this.curiosityInteractionMs();
         if (lastInteraction > 0 && cur.getTime() - lastInteraction < CURIOSITY_INTERACTION_COOLDOWN_MS) return null;
@@ -15560,6 +15599,13 @@ export class LifeWorld implements World {
       cat = loadWorkshopCatalog(this.opts.dataDir, known, priceLookup);
       this.workshopCatCache = { sig, cat, cachedAtMs: nowReal };
     }
+    if (cat.migrationBlocked) {
+      if (nowReal - this.workshopMigrationWarnedAtMs >= 60_000) {
+        this.workshopMigrationWarnedAtMs = nowReal;
+        this.log?.warn(`模拟鱼生：${cat.warnings[0] || '旧工坊目录迁移受阻，已保持只读兼容，不执行缺包清理。'}`);
+      }
+      return cat;
+    }
     archiveMissingModReferences(this.state, cat);
     return cat;
   }
@@ -15735,7 +15781,7 @@ export class LifeWorld implements World {
   }
 
   private applyRuntimeWorkshopCityFallback(cat: WorkshopCatalog, now: Date): void {
-    if (!this.state.workshopTownId) return;
+    if (!this.state.workshopTownId || cat.migrationBlocked) return;
     const fb = reconcileWorkshopCityFallback(this.state, cat, now.getTime());
     if (fb.fellBack) {
       this.stateSaveDirty = true;
@@ -15749,6 +15795,21 @@ export class LifeWorld implements World {
 
   private reconcileWorkshopState(now: Date): { fellBackCity: boolean; oldCityId?: string } {
     const cat = this.getWorkshopCatalog();
+    // 迁移受阻时绝不把占用/只读误判为工坊停用或卸载：绝不回迁兰州、绝不清空岗位与照片墙、绝不发停用通知
+    if (cat.migrationBlocked) {
+      if (!this.isHubMode() && !this.hasRemoteServer() && !String(this.cfg.homeCity || '').trim()) {
+        const targetId = String(this.state.workshopTownId ?? '').trim();
+        const activeCity = targetId
+          ? cat.cities.find((c) => c.nsId === targetId || c.id === targetId || c.name === targetId)
+          : undefined;
+        if (activeCity) {
+          this.town = modCityToTownView(activeCity);
+          this.ensureTownStreet();
+          this.syncTownRent();
+        }
+      }
+      return { fellBackCity: false };
+    }
     const fb = reconcileWorkshopCityFallback(this.state, cat, now.getTime());
     this.state.homeDecor = normHomeDecor(this.state.homeDecor, this.state.gear ?? [], cat.furniture);
     if (this.state.homeDecor.photoWallIds.length > 0) {
@@ -29666,9 +29727,13 @@ export class LifeWorld implements World {
    * 方案 §4.17 要的「宾馆（出差时）」就在这里 —— 它不是第五档住处，
    * 是「她不在家」时的临时落脚，所以**不该混进住处四档**。
    */
-  private lodgingText(j: JourneyView): string {
-    const walk = this.displayStreet() ? ` · ${this.displayStreet()}` : '';
-    if (!j.installed) return `${this.town.name}${walk}（不知道是不是在家 —— 没装旅行扩展）`;
+  private lodgingText(j: JourneyView, opts?: { forPrompt?: boolean }): string {
+    const isLocalTrusted = this.town.source === 'builtin' || Boolean((this.town as { isWorkshop?: boolean }).isWorkshop);
+    const builtinCities = new Set(['兰州', '北京', '杭州', '成都', '广州']);
+    const homeBase = opts?.forPrompt && !isLocalTrusted
+      ? (builtinCities.has(sanitizePromptToken(this.town.name, 24)) ? `${sanitizePromptToken(this.town.name, 24)} · 联机城镇街区` : '联机城镇 · 当前街区')
+      : `${this.town.name}${this.displayStreet() ? ` · ${this.displayStreet()}` : ''}`;
+    if (!j.installed) return `${homeBase}（不知道是不是在家 —— 没装旅行扩展）`;
     const effPhase = this.effectiveJourneyPhase(j);
     if (effPhase === 'traveling') {
       const shipTag = (isCruiseJourney(j) || isRiverCruiseJourney(j) || isScenicTrainJourney(j) || isCampervanJourney(j))
@@ -29677,7 +29742,7 @@ export class LifeWorld implements World {
       return `在路上，往${j.toName || '下一站'}去（出发地 ${j.cityName || '不明'}${shipTag}）`;
     }
     if (effPhase === 'staying') return `${j.cityName || '外地'} · 住店`;
-    return `${this.town.name}${walk}`;
+    return homeBase;
   }
 
   private toolLedgerSummary(): ToolDef {
@@ -30239,7 +30304,7 @@ export class LifeWorld implements World {
   private toolArtifactRead(): ToolDef {
     return {
       name: 'life_artifact_read',
-      description: '只读读取 {dataDir}/artifacts 文本作品正文。',
+      description: '只读读取 {dataDir}/life-artifacts 文本作品正文。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -31769,6 +31834,15 @@ export class LifeWorld implements World {
         return showLocal ? `${base} · 当地 ${String(hm.hour).padStart(2, '0')}:${String(hm.minute).padStart(2, '0')}` : base;
       })(),
       'life.town': (() => {
+        const isLocalTrusted = this.town.source === 'builtin' || Boolean((this.town as { isWorkshop?: boolean }).isWorkshop);
+        const builtinCities = new Set(['兰州', '北京', '杭州', '成都', '广州']);
+        if (!isLocalTrusted) {
+          const cleanName = sanitizePromptToken(this.town.name, 24);
+          if (builtinCities.has(cleanName)) {
+            return `${cleanName} · 联机城镇街区（具体街道与公告可通过城镇与市场工具查看）`;
+          }
+          return '联机城镇 · 当前街区（具体城街名可通过城镇与市场工具或手账面板查看）';
+        }
         const safeTown = sanitizePromptToken(this.town.name, 24) || '本城';
         const safeStreets = this.town.streets.slice(0, 6).map((st) => sanitizePromptToken(st, 16)).filter(Boolean);
         return safeStreets.length
@@ -31779,6 +31853,10 @@ export class LifeWorld implements World {
         if (!this.state.street) return '尚未选定居住街道。';
         const sp = findStreetProfile(this.town, this.state.street);
         const mod = formatStreetMods(sp?.mods);
+        const isLocalTrusted = this.town.source === 'builtin' || Boolean((this.town as { isWorkshop?: boolean }).isWorkshop);
+        if (!isLocalTrusted) {
+          return `你住在联机城镇当前街区（具体街名与说明可通过工具或面板查看）。${mod ? `（${mod}）` : ''}`;
+        }
         const safeStreet = sanitizePromptToken(this.state.street, 20) || '居住街道';
         const builtinDesc = this.town.source === 'builtin' && sp?.desc ? sp.desc : '';
         return `你住在${safeStreet}。${builtinDesc}${mod ? `（${mod}）` : ''}`;
@@ -31798,7 +31876,7 @@ export class LifeWorld implements World {
                 : '今天还没出工';
           return `做事：${s.job.what || '现在没在做事'}（${workStatus}）`;
         })(),
-        `住：${this.lodgingText(j)}　${HOME_TIER_LABEL[s.home.tier]}（${s.home.tenure === 'own' ? '买下的' : '租的'}）`,
+        `住：${this.lodgingText(j, { forPrompt: true })}　${HOME_TIER_LABEL[s.home.tier]}（${s.home.tenure === 'own' ? '买下的' : '租的'}）`,
         `钱：${formatWalletBrief(s.money)}（进 ${s.money.earned} / 出 ${s.money.spent}）`,
         `见识：${s.knowledge}`,
         (() => {
@@ -31930,11 +32008,22 @@ export class LifeWorld implements World {
         s.overdue.length ? `**到期没做的：${s.overdue.map((x) => x.what).join('；')}**` : '',
       ].filter(Boolean).join('　') || '（没有说好要做的事）',
       'life.visits': s.visitedDays > 0
-        ? `最近 7 天，对方来过 ${s.visitedDays} 天。`
-        : '最近 7 天对方没来过。',
-      'life.tellable': s.unsaid.length
-        ? s.unsaid.map((t) => `- ${t.text}`).join('\n')
-        : '（这会儿没有攒着想说的）',
+        ? `未接入宿主聊天来访统计（仅保留 7 日内历史来访记录 ${s.visitedDays} 天）。`
+        : '未接入宿主聊天来访统计（无法判断对方近期是否来过，请勿说对方没来过）。',
+      'life.tellable': (() => {
+        if (!s.unsaid.length) return '（这会儿没有攒着想说的）';
+        const out: string[] = [];
+        let legacyNoticeAdded = false;
+        for (const t of s.unsaid) {
+          if (t.safeTemplate === true) {
+            out.push(`- ${t.text}`);
+          } else if (!legacyNoticeAdded) {
+            legacyNoticeAdded = true;
+            out.push('- 有一条早期的邻里或市集近况，可通过工具或手账查看');
+          }
+        }
+        return out.length ? out.join('\n') : '（这会儿没有攒着想说的）';
+      })(),
       'life.weather': (() => {
         const festHits = resolveActiveFestivals(hm.dateKey);
         const festTail = festHits.length ? `　·　年味：${festHits[0]!.def.name}（${festHits[0]!.def.shortBanner}）` : '';
@@ -32810,6 +32899,29 @@ export class LifeWorld implements World {
   }
 
   private async panelInvokeCore(panel: string, method: string, args?: unknown): Promise<unknown> {
+    const passiveMethods = new Set([
+      '', 'list', 'snapshot', 'scheduleSnapshot', 'guide', 'readArtifact',
+      'photoPreview', 'photoList', 'workshopCatalog', 'getSponsorQr', 'sponsorQr',
+      'coop_identity', 'coopIdentity', 'coop_pump', 'coopSync', 'pumpDuoCoop',
+    ]);
+    const isPassivePanelCall = passiveMethods.has(method)
+      || /^(get|read|list|snapshot|preview|poll)/i.test(method);
+    if (!isPassivePanelCall) {
+      this.recordExplicitPanelAction(this.now());
+    }
+    if (method === 'confirmCuriosityCapMode') {
+      const nowConfirm = this.now();
+      const hmConfirm = herLocalMoment(this.journey, nowConfirm);
+      const cState = this.state.curiosityHeartbeat ?? (this.state.curiosityHeartbeat = freshCuriosityHeartbeatState(hmConfirm.dateKey));
+      cState.budgetNoticeAcked = true;
+      try {
+        this.opts.persist?.({ curiosityDailyBudgetUsd: 0 });
+        (this.cfg as unknown as Record<string, unknown>).curiosityDailyBudgetUsd = 0;
+      } catch { /* ignore */ }
+      this.stateSaveDirty = true;
+      this.saveDeliveredState();
+      return { ok: true, message: '已确认改按每日唤醒次数上限控制闲暇主动唤醒。', ...this.panelSnapshot(nowConfirm) };
+    }
     if (method === 'guide') {
       const raw = (Array.isArray(args) ? args[0] : args) as { action?: unknown; id?: unknown } | undefined;
       const action = typeof raw?.action === 'string' ? raw.action.trim().toLowerCase() : 'full';
@@ -36115,6 +36227,10 @@ export class LifeWorld implements World {
         pledges: s.pledges.map((x) => ({ ...x, overdue: false })),
         overdue: s.overdue.map((x) => ({ ...x, overdue: true })),
         visitedDays: s.visitedDays,
+        visitsSourceAvailable: false,
+        explicitPanelActionsCount: this.explicitPanelActionsCount,
+        lastExplicitPanelActionMs: this.lastExplicitPanelActionMs,
+        amapKeyWriteError: this.amapKeyWriteError || undefined,
         presence: this.state.presence.slice(-14),
         skills: s.skills,
         skillLabels: SKILL_DOMAIN_LABEL,

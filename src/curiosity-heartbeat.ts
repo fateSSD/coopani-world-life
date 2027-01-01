@@ -54,13 +54,14 @@ export interface CuriosityEvalSummary {
   localDateKey: string;
   localClock: string;
   mode: CuriosityHeartbeatMode;
-  decision: 'silent' | 'shadow_hit' | 'active_queued' | 'budget_paused' | 'cap_reached';
+  decision: 'silent' | 'shadow_hit' | 'active_queued' | 'budget_paused' | 'legacy_budget_paused' | 'cap_reached';
   reason: string;
   comfortScore: number;
   curiosityScore: number;
   topicKey?: string;
   topicLabel?: string;
-  dailyUsdSpent: number;
+  dailyUsdSpent: number | null;
+  usageAvailable?: boolean;
 }
 
 export interface CuriosityDailyCounts {
@@ -89,6 +90,8 @@ export interface CuriosityHeartbeatState {
   /** 历史空闲回合时间段（仅时间戳，不含聊天内容）：多次唤醒后仍可核对原发起时点归属，保留至核销。 */
   idleTurns?: CuriosityIdleTurnRecord[];
   lastHumanAtMs?: number;
+  /** 旧版主动模式用户若曾配置旧美元日预算，需确认改按每日唤醒次数上限控制后再恢复主动唤醒。 */
+  budgetNoticeAcked?: boolean;
   lastEval?: CuriosityEvalSummary;
 }
 
@@ -286,6 +289,9 @@ export function readDuoPublicClues(dataDir: string, nowMs: number): DuoPublicClu
 }
 
 export interface LocalUsageSummary {
+  available: boolean;
+  totalCostUsd: number | null;
+  budgetCheckStatus: 'available' | 'unavailable';
   spentUsd: number;
   records: number;
   parseErrors: number;
@@ -331,13 +337,15 @@ export interface CuriosityEvalInput {
   duoClues?: DuoPublicClueCandidate[];
   state: CuriosityHeartbeatState;
   config: CuriosityHeartbeatConfig;
-  dailyUsageUsd: number;
+  dailyUsageUsd: number | null;
+  /** 模型美元账单是否可得；为 false 时绝不把未知开销当作 $0 放行旧美元预算。 */
+  usageAvailable?: boolean;
   /** 同实例同自然日已入队但尚未回执的投递数，计入日频次上限防排队期超发。 */
   pendingToday?: number;
 }
 
 export interface CuriosityEvalResult {
-  code: 'HEARTBEAT_SILENT' | 'SHADOW_HIT' | 'ACTIVE_READY' | 'BUDGET_PAUSED' | 'CAP_REACHED';
+  code: 'HEARTBEAT_SILENT' | 'SHADOW_HIT' | 'ACTIVE_READY' | 'BUDGET_PAUSED' | 'LEGACY_BUDGET_PAUSED' | 'CAP_REACHED';
   reason: string;
   comfortScore: number;
   curiosityScore: number;
@@ -348,7 +356,8 @@ export interface CuriosityEvalResult {
   /** 本次实际用到的 M_duo_clue 结构化线索（渲染前须复验 expiresAtMs > now）。 */
   duoCluesUsed?: Array<{ topicKey: string; clueType: string; stableEventId: string; expiresAtMs?: number | null }>;
   observation?: string;
-  dailyUsdSpent: number;
+  dailyUsdSpent: number | null;
+  usageAvailable?: boolean;
 }
 
 export interface CuriositySpendGuardrailResult {
@@ -368,9 +377,15 @@ export interface CuriosityPanelSummary {
   deliveredToday: number;
   shadowHitsToday: number;
   filteredToday: number;
+  available: boolean;
+  totalCostUsd: number | null;
+  budgetCheckStatus: 'available' | 'unavailable';
+  legacyBudgetMigrationPaused: boolean;
+  budgetNoticeAcked: boolean;
+  usageNote: string;
   dailyBudgetUsd: number;
-  dailySpentUsd: number;
-  budgetPct: number;
+  dailySpentUsd: number | null;
+  budgetPct: number | null;
   budgetPaused: boolean;
   singleSpendCap: number;
   activeCooldownCount: number;
@@ -390,7 +405,7 @@ export function normalizeCuriosityConfig(raw?: {
   const rawBudget = Number(raw?.curiosityDailyBudgetUsd);
   const dailyBudgetUsd = Number.isFinite(rawBudget) && rawBudget >= 0
     ? Math.round(rawBudget * 10000) / 10000
-    : 0.35;
+    : 0;
   const rawSpend = Number(raw?.curiositySingleSpendCap);
   const singleSpendCap = Number.isFinite(rawSpend) && rawSpend >= 0
     ? Math.min(500, Math.round(rawSpend))
@@ -429,7 +444,7 @@ export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatSta
         localDateKey: String(le.localDateKey || ''),
         localClock: String(le.localClock || ''),
         mode: le.mode === 'off' ? 'off' : le.mode === 'active' ? 'active' : 'shadow',
-        decision: (['silent', 'shadow_hit', 'active_queued', 'budget_paused', 'cap_reached'].includes(String(le.decision))
+        decision: (['silent', 'shadow_hit', 'active_queued', 'budget_paused', 'legacy_budget_paused', 'cap_reached'].includes(String(le.decision))
           ? String(le.decision)
           : 'silent') as CuriosityEvalSummary['decision'],
         reason: String(le.reason || '').slice(0, 140),
@@ -437,7 +452,8 @@ export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatSta
         curiosityScore: Number.isFinite(Number(le.curiosityScore)) ? Number(le.curiosityScore) : 0,
         ...(typeof le.topicKey === 'string' && le.topicKey ? { topicKey: le.topicKey.slice(0, 80) } : {}),
         ...(typeof le.topicLabel === 'string' && le.topicLabel ? { topicLabel: le.topicLabel.slice(0, 60) } : {}),
-        dailyUsdSpent: Number.isFinite(Number(le.dailyUsdSpent)) ? Math.max(0, Number(le.dailyUsdSpent)) : 0,
+        dailyUsdSpent: le.dailyUsdSpent === null ? null : (Number.isFinite(Number(le.dailyUsdSpent)) ? Math.max(0, Number(le.dailyUsdSpent)) : null),
+        ...(typeof le.usageAvailable === 'boolean' ? { usageAvailable: le.usageAvailable } : {}),
       }
     : undefined;
 
@@ -498,6 +514,7 @@ export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatSta
     ...(Number.isFinite(Number(o.lastHumanAtMs)) && Number(o.lastHumanAtMs) > 0
       ? { lastHumanAtMs: Math.round(Number(o.lastHumanAtMs)) }
       : {}),
+    ...(o.budgetNoticeAcked === true ? { budgetNoticeAcked: true } : {}),
     ...(lastEval ? { lastEval } : {}),
   };
 }
@@ -568,8 +585,8 @@ export function clearLocalUsageCache(): void {
 }
 
 /**
- * 严守宿主边界：本扩展不直接读取宿主内部计费日志，恒返回零开销只读摘要；
- * 闲暇主动唤醒频次统一由 `curiosityDailyCap` 每日唤醒上限控制。
+ * 严守宿主边界：本扩展不直接读取宿主内部计费日志，恒返回 `available: false` 与 `totalCostUsd: null`；
+ * 绝不把未知美元用量伪装为 $0；闲暇主动唤醒频次统一由 `curiosityDailyCap` 控制。
  */
 export function readLocalDailyUsageUsd(
   _dataDir: string,
@@ -577,7 +594,16 @@ export function readLocalDailyUsageUsd(
   _utcOffsetMin = 480,
   _timeZone?: string,
 ): LocalUsageSummary {
-  return { spentUsd: 0, records: 0, parseErrors: 0, unknownCurrencyLines: 0, fileExists: false };
+  return {
+    available: false,
+    totalCostUsd: null,
+    budgetCheckStatus: 'unavailable',
+    spentUsd: 0,
+    records: 0,
+    parseErrors: 0,
+    unknownCurrencyLines: 0,
+    fileExists: false,
+  };
 }
 
 function topicSlug(s: string): string {
@@ -768,7 +794,10 @@ export function buildCuriosityObservation(input: {
 /** 执行三道零算力本地门控 + 本地预算与配额评估。 */
 export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): CuriosityEvalResult {
   const nowMs = input.now.getTime();
-  const spentUsd = Math.max(0, Math.round((Number(input.dailyUsageUsd) || 0) * 10000) / 10000);
+  const usageAvailable = input.usageAvailable !== false && input.dailyUsageUsd !== null;
+  const spentUsd: number | null = usageAvailable
+    ? Math.max(0, Math.round((Number(input.dailyUsageUsd) || 0) * 10000) / 10000)
+    : null;
 
   if (input.config.mode === 'off') {
     return {
@@ -777,6 +806,7 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
       comfortScore: 0,
       curiosityScore: 0,
       dailyUsdSpent: spentUsd,
+      usageAvailable,
     };
   }
 
@@ -789,22 +819,23 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
       comfortScore: 0,
       curiosityScore: 0,
       dailyUsdSpent: spentUsd,
+      usageAvailable,
     };
   }
   if (input.asleep) {
-    return { code: 'HEARTBEAT_SILENT', reason: '睡眠中静默避让', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd };
+    return { code: 'HEARTBEAT_SILENT', reason: '睡眠中静默避让', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd, usageAvailable };
   }
   if (input.sick) {
-    return { code: 'HEARTBEAT_SILENT', reason: '生病静养中优先恢复', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd };
+    return { code: 'HEARTBEAT_SILENT', reason: '生病静养中优先恢复', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd, usageAvailable };
   }
   if (input.busy) {
-    return { code: 'HEARTBEAT_SILENT', reason: '正在忙碌中不打扰', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd };
+    return { code: 'HEARTBEAT_SILENT', reason: '正在忙碌中不打扰', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd, usageAvailable };
   }
   if (input.phase === 'traveling') {
-    return { code: 'HEARTBEAT_SILENT', reason: '在途赶路中静默避让', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd };
+    return { code: 'HEARTBEAT_SILENT', reason: '在途赶路中静默避让', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd, usageAvailable };
   }
   if (input.lastInteractionMs > 0 && nowMs - input.lastInteractionMs < CURIOSITY_INTERACTION_COOLDOWN_MS) {
-    return { code: 'HEARTBEAT_SILENT', reason: '距上次互动不足 10 分钟', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd };
+    return { code: 'HEARTBEAT_SILENT', reason: '距上次互动不足 10 分钟', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd, usageAvailable };
   }
 
   // 闸门 2：五维生存舒适度门控
@@ -816,6 +847,7 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
       comfortScore,
       curiosityScore: 0,
       dailyUsdSpent: spentUsd,
+      usageAvailable,
     };
   }
 
@@ -832,6 +864,7 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
       comfortScore,
       curiosityScore: 0,
       dailyUsdSpent: spentUsd,
+      usageAvailable,
     };
   }
 
@@ -858,11 +891,26 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
       topicKey: primary.topicKey,
       topicLabel: primary.label,
       dailyUsdSpent: spentUsd,
+      usageAvailable,
     };
   }
 
-  // 日预算自限流检查
-  if (input.config.dailyBudgetUsd > 0 && spentUsd >= input.config.dailyBudgetUsd) {
+  // 旧主动用户依赖旧美元预算的保守迁移保护：模型费用不可得时绝不静默当 $0 放行
+  if (input.config.mode === 'active' && !usageAvailable && input.config.dailyBudgetUsd > 0 && !input.state.budgetNoticeAcked) {
+    return {
+      code: 'LEGACY_BUDGET_PAUSED',
+      reason: '本版不再读取宿主美元账单，旧美元日预算已停用；请先在面板确认改按每日唤醒次数上限继续开启主动唤醒',
+      comfortScore,
+      curiosityScore,
+      topicKey: primary.topicKey,
+      topicLabel: primary.label,
+      dailyUsdSpent: null,
+      usageAvailable: false,
+    };
+  }
+
+  // 日预算自限流检查（仅在调用方提供了真实可用美元用量时生效）
+  if (usageAvailable && input.config.dailyBudgetUsd > 0 && (spentUsd ?? 0) >= input.config.dailyBudgetUsd) {
     return {
       code: 'BUDGET_PAUSED',
       reason: '当日模型开销已达预算上限，已自动暂停闲暇主动唤醒',
@@ -871,6 +919,7 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
       topicKey: primary.topicKey,
       topicLabel: primary.label,
       dailyUsdSpent: spentUsd,
+      usageAvailable,
     };
   }
 
@@ -925,7 +974,9 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
 
   return {
     code: 'ACTIVE_READY',
-    reason: '三道门控与日预算均通过，准备轻柔投递',
+    reason: usageAvailable
+      ? '三道门控与日预算均通过，准备轻柔投递'
+      : '三道门控与每日唤醒上限均通过（模型美元费用不可得，仅按每日次数上限控制），准备轻柔投递',
     comfortScore,
     curiosityScore,
     topicKey: primary.topicKey,
@@ -934,6 +985,7 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
     ...(duoCluesUsed.length ? { duoCluesUsed } : {}),
     observation,
     dailyUsdSpent: spentUsd,
+    usageAvailable,
   };
 }
 
@@ -966,7 +1018,7 @@ export function appendCuriosityShadowLog(
     topicLabel: string;
     decision: string;
     reason: string;
-    estimatedDailyUsd: number;
+    estimatedDailyUsd: number | null;
     observation?: string;
   },
 ): boolean {
@@ -975,7 +1027,12 @@ export function appendCuriosityShadowLog(
     const filePath = join(dataDir, SHADOW_LOG_FILE);
     const legacyPath = join(dataDir, LEGACY_SHADOW_LOG_FILE);
     if (!existsSync(filePath) && existsSync(legacyPath)) {
-      try { renameSync(legacyPath, filePath); } catch { /* 迁移失败不影响新路径写入 */ }
+      try {
+        renameSync(legacyPath, filePath);
+      } catch {
+        // 旧影子日志被占用或只读导致无法迁移时，不另建空新文件分叉，留待下次重试
+        if (!existsSync(filePath) && existsSync(legacyPath)) return false;
+      }
     }
     appendFileSync(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
     const content = readFileSync(filePath, 'utf8');
@@ -1034,19 +1091,31 @@ export function buildCuriosityPanelSummary(
   const deliveredToday = dayCounts.deliveredToday;
   const shadowHitsToday = dayCounts.shadowHitsToday;
   const filteredToday = dayCounts.filteredToday;
-  const spent = Math.max(0, Math.round((usage.spentUsd || 0) * 10000) / 10000);
+  const available = usage.available === true && usage.totalCostUsd !== null;
+  const spent = available ? Math.max(0, Math.round((usage.totalCostUsd ?? usage.spentUsd ?? 0) * 10000) / 10000) : null;
   const budget = cfg.dailyBudgetUsd;
-  const budgetPct = budget > 0 ? Math.min(100, Math.round((spent / budget) * 100)) : 0;
-  const budgetPaused = budget > 0 && spent >= budget;
+  const budgetPct = available && spent !== null && budget > 0 ? Math.min(100, Math.round((spent / budget) * 100)) : null;
+  const budgetPaused = available && spent !== null && budget > 0 && spent >= budget;
+  const budgetNoticeAcked = st.budgetNoticeAcked === true;
+  const legacyBudgetMigrationPaused = cfg.mode === 'active' && !available && budget > 0 && !budgetNoticeAcked;
+  const usageNote = available
+    ? '模型美元费用统计可用。'
+    : '模型美元费用不可得（扩展不读取宿主账单日志），主动唤醒仅受每日次数上限与时段/状态门控限制。';
   const activeCooldownCount = Object.values(st.topicCooldowns ?? {}).filter((exp) => exp > nowMs).length;
   return {
     mode: cfg.mode,
-    modeLabel: CURIOSITY_MODE_LABEL[cfg.mode],
+    modeLabel: legacyBudgetMigrationPaused ? '待确认次数上限（已暂停）' : CURIOSITY_MODE_LABEL[cfg.mode],
     dayKey: localDateKey,
     dailyCap: cfg.dailyCap,
     deliveredToday,
     shadowHitsToday,
     filteredToday,
+    available,
+    totalCostUsd: spent,
+    budgetCheckStatus: available ? 'available' : 'unavailable',
+    legacyBudgetMigrationPaused,
+    budgetNoticeAcked,
+    usageNote,
     dailyBudgetUsd: budget,
     dailySpentUsd: spent,
     budgetPct,

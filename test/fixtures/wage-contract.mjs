@@ -263,15 +263,22 @@ export function applyCertifyEvents3181Copy(text, revert = false) {
   const from = revert ? addedBlock : anchor;
   const to = revert ? anchor : addedBlock;
   assert.equal(text.split(from).length, 2);
-  return text.replace(from, to);
+  let out = text.replace(from, to);
+  const artOld = JSON.stringify('只读读取 {dataDir}/artifacts 文本作品正文。');
+  const artNew = JSON.stringify('只读读取 {dataDir}/life-artifacts 文本作品正文。');
+  const artFrom = revert ? artNew : artOld;
+  const artTo = revert ? artOld : artNew;
+  assert.equal(out.split(artFrom).length, 2);
+  out = out.replace(artFrom, artTo);
+  return out;
 }
 
 export function assertWageSnapshot(file, bytes) {
   if (file !== 'describe.json') return assertScheduleSnapshot(file, bytes);
   const crlf = bytes.includes(13);
   assert.equal(createHash('sha256').update(bytes).digest('hex'), crlf
-    ? '2d28874eb6511006243792e19270f43d4117c3e291b3327ad0f5b6eef1083753'
-    : 'a3679bdf4814ef6d1cf2a27d0891c1c80a5ef844375e8873f5e11e82563c5900');
+    ? '7f5eaafd0847fcea5b5c61438567195869b45f34d78686e705de765dea01dd81'
+    : '5dd53e26f6eea02270b1fdae5c0df4a41dbe1d6dc8a635e730a526f58e75158f');
   const prevCertify = Buffer.from(applyCertifyEvents3181Copy(bytes.toString('utf8'), true));
   assert.equal(createHash('sha256').update(prevCertify).digest('hex'), crlf
     ? '3c7f3cfee8cd56d77da028a61e771542e70f0cc08ec443ba00dcae090471dd12'

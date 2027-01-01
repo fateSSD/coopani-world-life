@@ -8,7 +8,7 @@
  *   - 所有读写/列举失败都返回结构化 `{ ok:false, errorCode, reason }`，绝不抛未捕获异常；
  *   - 面板 RPC 只读，不提供删除或覆盖接口。
  */
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 
 export const ARTIFACT_ID_RE = /^[a-zA-Z0-9_-]+$/;
@@ -112,10 +112,49 @@ function unsafe(reason: string): ArtifactFailure {
   return { ok: false, errorCode: 'ARTIFACT_UNSAFE_PATH', reason };
 }
 
+interface ArtifactsDirResolved {
+  ok: true;
+  dir: string;
+  realDir: string | null;
+  exists: boolean;
+  legacyDir?: string | null;
+  legacyRealDir?: string | null;
+  migrationBlocked?: boolean;
+}
+
+function checkSafeExistingDir(
+  dirPath: string,
+  expectedName: string,
+  realBase: string,
+  label: string,
+): { ok: true; realDir: string } | ArtifactFailure {
+  let st = null;
+  try {
+    st = lstatSync(dirPath);
+  } catch (e) {
+    return { ok: false, errorCode: 'ARTIFACT_READ_FAILED', reason: `无法检查${label}目录：${(e as Error)?.message ?? e}` };
+  }
+  if (st.isSymbolicLink()) return unsafe(`${label}目录是符号链接/重解析点，拒绝读写外部作品。`);
+  if (!st.isDirectory()) return unsafe(`${label}路径不是普通目录，拒绝读写。`);
+  const realDir = realPathOf(dirPath);
+  if (!isSamePath(realDir, join(realBase, expectedName)) || !isInside(realBase, realDir)) {
+    return unsafe(`${label}目录真实路径越出真实 dataDir（疑似 junction/重解析点），已拒绝访问。`);
+  }
+  return { ok: true, realDir };
+}
+
+function isDirEmptySafe(dirPath: string): boolean {
+  try {
+    return readdirSync(dirPath).length === 0;
+  } catch {
+    return false;
+  }
+}
+
 function checkArtifactsDir(
   dataDir: string,
   opts?: { create?: boolean },
-): { ok: true; dir: string; realDir: string | null; exists: boolean } | ArtifactFailure {
+): ArtifactsDirResolved | ArtifactFailure {
   const baseLex = resolve(dataDir);
   const dir = join(baseLex, ARTIFACTS_DIR_NAME);
   const legacyDir = join(baseLex, LEGACY_ARTIFACTS_DIR_NAME);
@@ -142,22 +181,53 @@ function checkArtifactsDir(
       return { ok: false, errorCode: 'ARTIFACT_READ_FAILED', reason: `无法检查作品目录：${(e as Error)?.message ?? e}` };
     }
   }
-  if (!dirStat) {
-    // 启动/首次访问平滑迁移：仅当新目录不存在且旧 artifacts 为真实目录（非符号链接/重解析点）时无损迁至 life-artifacts
-    let legacyStat = null;
-    try { legacyStat = lstatSync(legacyDir); } catch { legacyStat = null; }
-    if (legacyStat && !legacyStat.isSymbolicLink() && legacyStat.isDirectory()) {
-      const realLegacy = realPathOf(legacyDir);
-      if (isSamePath(realLegacy, join(realBase, LEGACY_ARTIFACTS_DIR_NAME)) && isInside(realBase, realLegacy)) {
+  let legacyStat = null;
+  try {
+    legacyStat = lstatSync(legacyDir);
+  } catch {
+    legacyStat = null;
+  }
+
+  if (dirStat && !dirStat.isSymbolicLink() && dirStat.isDirectory() && isDirEmptySafe(dir)
+    && legacyStat && !legacyStat.isSymbolicLink() && legacyStat.isDirectory() && !isDirEmptySafe(legacyDir)) {
+    const legCheck = checkSafeExistingDir(legacyDir, LEGACY_ARTIFACTS_DIR_NAME, realBase, 'artifacts');
+    if (legCheck.ok) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        dirStat = null;
+      } catch {
+        if (opts?.create) {
+          return { ok: false, errorCode: 'ARTIFACT_WRITE_FAILED', reason: '旧作品目录 artifacts 暂被占用或受限，尚未完成向 life-artifacts 迁移，请稍后重试。' };
+        }
+        return { ok: true, dir: legacyDir, realDir: legCheck.realDir, exists: true, migrationBlocked: true };
+      }
+    }
+  }
+
+  if (!dirStat && legacyStat && !legacyStat.isSymbolicLink() && legacyStat.isDirectory()) {
+    const legCheck = checkSafeExistingDir(legacyDir, LEGACY_ARTIFACTS_DIR_NAME, realBase, 'artifacts');
+    if (legCheck.ok) {
+      try {
+        renameSync(legacyDir, dir);
+        dirStat = lstatSync(dir);
+        legacyStat = null;
+      } catch {
         try {
-          renameSync(legacyDir, dir);
-          dirStat = lstatSync(dir);
-        } catch {
-          dirStat = null;
+          if (!existsSync(legacyDir) && existsSync(dir)) {
+            dirStat = lstatSync(dir);
+            legacyStat = null;
+          }
+        } catch { dirStat = null; }
+        if (!dirStat) {
+          if (opts?.create) {
+            return { ok: false, errorCode: 'ARTIFACT_WRITE_FAILED', reason: '旧作品目录 artifacts 暂被占用或只读，尚未完成向 life-artifacts 迁移；为防分叉丢失，请解除占用后重试。' };
+          }
+          return { ok: true, dir: legacyDir, realDir: legCheck.realDir, exists: true, migrationBlocked: true };
         }
       }
     }
   }
+
   if (!dirStat) {
     if (!opts?.create) return { ok: true, dir, realDir: null, exists: false };
     try {
@@ -171,18 +241,42 @@ function checkArtifactsDir(
       return { ok: false, errorCode: 'ARTIFACT_WRITE_FAILED', reason: `作品目录创建后不可用：${(e as Error)?.message ?? e}` };
     }
   }
-  if (dirStat.isSymbolicLink()) {
-    return unsafe('life-artifacts 目录是符号链接/重解析点，拒绝读写外部作品。');
+  const newCheck = checkSafeExistingDir(dir, ARTIFACTS_DIR_NAME, realBaseOf(), 'life-artifacts');
+  if (!newCheck.ok) return newCheck;
+
+  let extraLegacyDir: string | null = null;
+  let extraLegacyRealDir: string | null = null;
+  if (legacyStat && !legacyStat.isSymbolicLink() && legacyStat.isDirectory() && !isDirEmptySafe(legacyDir)) {
+    const legCheck = checkSafeExistingDir(legacyDir, LEGACY_ARTIFACTS_DIR_NAME, realBaseOf(), 'artifacts');
+    if (legCheck.ok) {
+      extraLegacyDir = legacyDir;
+      extraLegacyRealDir = legCheck.realDir;
+      try {
+        for (const name of readdirSync(legacyDir)) {
+          if (!name.endsWith('.md')) continue;
+          const id = name.replace(/\.md$/, '');
+          if (!isValidArtifactId(id)) continue;
+          const dst = join(dir, name);
+          if (existsSync(dst)) continue;
+          const srcEntry = checkEntryFile({ dir: legacyDir, realDir: legCheck.realDir }, id);
+          if (!srcEntry.ok || !srcEntry.exists) continue;
+          try {
+            renameSync(srcEntry.file, dst);
+          } catch {
+            try { copyFileSync(srcEntry.file, dst); } catch { /* 只读回退读取 */ }
+          }
+        }
+      } catch { /* ignore */ }
+    }
   }
-  if (!dirStat.isDirectory()) {
-    return unsafe('life-artifacts 路径不是普通目录，拒绝读写。');
-  }
-  const realDir = realPathOf(dir);
-  const realBaseNow = realBaseOf();
-  if (!isSamePath(realDir, join(realBaseNow, ARTIFACTS_DIR_NAME)) || !isInside(realBaseNow, realDir)) {
-    return unsafe('life-artifacts 目录真实路径越出真实 dataDir（疑似 junction/重解析点），已拒绝访问。');
-  }
-  return { ok: true, dir, realDir, exists: true };
+  return {
+    ok: true,
+    dir,
+    realDir: newCheck.realDir,
+    exists: true,
+    legacyDir: extraLegacyDir,
+    legacyRealDir: extraLegacyRealDir,
+  };
 }
 
 function checkEntryFile(
@@ -274,8 +368,13 @@ export function readArtifact(dataDir: string, rawId: unknown): ArtifactReadResul
       reason: `作品「${id}」不存在或已被移除。`,
     };
   }
-  const entry = checkEntryFile({ dir: dirCheck.dir, realDir: dirCheck.realDir }, id);
+  let entry = checkEntryFile({ dir: dirCheck.dir, realDir: dirCheck.realDir }, id);
   if (!entry.ok) return entry;
+  if (!entry.exists && dirCheck.legacyDir && dirCheck.legacyRealDir) {
+    const legEntry = checkEntryFile({ dir: dirCheck.legacyDir, realDir: dirCheck.legacyRealDir }, id);
+    if (!legEntry.ok) return legEntry;
+    if (legEntry.exists) entry = legEntry;
+  }
   if (!entry.exists) {
     return {
       ok: false,
@@ -383,35 +482,47 @@ export function listArtifacts(dataDir: string): ArtifactListResult {
     return { ok: true, articles: [], artifacts: [], errors: [] };
   }
   try {
-    let names: string[] = [];
-    try {
-      names = readdirSync(dirCheck.dir).filter((n) => n.endsWith('.md'));
-    } catch (e) {
-      return {
-        ok: false,
-        errorCode: 'ARTIFACT_LIST_FAILED',
-        reason: `列出作品目录失败：${(e as Error)?.message ?? e}`,
-        articles: [],
-        artifacts: [],
-        errors: [],
-      };
+    const seenIds = new Set<string>();
+    const dirsToScan: Array<{ dir: string; realDir: string }> = [{ dir: dirCheck.dir, realDir: dirCheck.realDir }];
+    if (dirCheck.legacyDir && dirCheck.legacyRealDir) {
+      dirsToScan.push({ dir: dirCheck.legacyDir, realDir: dirCheck.legacyRealDir });
     }
     const articles: ArtifactArticle[] = [];
     const errors: Array<{ id: string; errorCode: ArtifactErrorCode; reason: string }> = [];
-    for (const name of names) {
-      const id = name.replace(/\.md$/, '');
-      if (!isValidArtifactId(id)) {
-        errors.push({ id, errorCode: 'INVALID_ARTIFACT_ID', reason: '文件名不在白名单内，已跳过。' });
+    for (const scan of dirsToScan) {
+      let names: string[] = [];
+      try {
+        names = readdirSync(scan.dir).filter((n) => n.endsWith('.md'));
+      } catch (e) {
+        if (scan.dir === dirCheck.dir) {
+          return {
+            ok: false,
+            errorCode: 'ARTIFACT_LIST_FAILED',
+            reason: `列出作品目录失败：${(e as Error)?.message ?? e}`,
+            articles: [],
+            artifacts: [],
+            errors: [],
+          };
+        }
         continue;
       }
-      const entry = checkEntryFile({ dir: dirCheck.dir, realDir: dirCheck.realDir }, id);
-      if (!entry.ok) {
-        errors.push({ id, errorCode: entry.errorCode, reason: entry.reason });
-        continue;
+      for (const name of names) {
+        const id = name.replace(/\.md$/, '');
+        if (seenIds.has(id)) continue;
+        if (!isValidArtifactId(id)) {
+          errors.push({ id, errorCode: 'INVALID_ARTIFACT_ID', reason: '文件名不在白名单内，已跳过。' });
+          continue;
+        }
+        const entry = checkEntryFile({ dir: scan.dir, realDir: scan.realDir }, id);
+        if (!entry.ok) {
+          errors.push({ id, errorCode: entry.errorCode, reason: entry.reason });
+          continue;
+        }
+        seenIds.add(id);
+        const res = readArtifact(dataDir, id);
+        if (res.ok) articles.push(res.article);
+        else errors.push({ id, errorCode: res.errorCode, reason: res.reason });
       }
-      const res = readArtifact(dataDir, id);
-      if (res.ok) articles.push(res.article);
-      else errors.push({ id, errorCode: res.errorCode, reason: res.reason });
     }
     articles.sort((a, b) => {
       if (a.dateKey !== b.dateKey) return b.dateKey.localeCompare(a.dateKey);

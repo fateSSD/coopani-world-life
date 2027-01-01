@@ -1540,7 +1540,7 @@
     },
     {
       "name": "life_artifact_read",
-      "description": "只读读取 {dataDir}/artifacts 文本作品正文。",
+      "description": "只读读取 {dataDir}/life-artifacts 文本作品正文。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,

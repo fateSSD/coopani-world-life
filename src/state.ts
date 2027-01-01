@@ -502,6 +502,8 @@ export interface Tellable {
   at: string;
   /** 说出来了没有。说过的不删，只是不再往提示词里塞。 */
   said: boolean;
+  /** 标记本条是否由当前版本纯内部中性模板生成；旧档未带此标记的条目在 ENV_PROMPT 渲染时走固定安全摘要，原档不删。 */
+  safeTemplate?: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -12349,11 +12351,11 @@ export function applyGoalIntent(state: LifeState, rawArgs: unknown, now: Date): 
  * 攒到两百条的时候，她说话会开始随机抽一条讲过八百遍的旧事 ——
  * 那比没有素材更像复读机。
  */
-export function remember(state: LifeState, text: string, now: Date): void {
+export function remember(state: LifeState, text: string, now: Date, opts?: { safeTemplate?: boolean }): void {
   const t = String(text || '').trim();
   if (!t) return;
   const id = `t-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  state.tellable.push({ id, text: t, at: now.toISOString(), said: false });
+  state.tellable.push({ id, text: t, at: now.toISOString(), said: false, safeTemplate: opts?.safeTemplate !== false });
   if (state.tellable.length > 20) state.tellable = state.tellable.slice(-20);
 }
 

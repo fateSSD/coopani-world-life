@@ -138,7 +138,7 @@ test('2.1 配置默认值与三道本地零算力门控（静默时段/互动避
   const defs = LIFE_DEFAULTS();
   assert.equal(defs.curiosityHeartbeatMode, 'shadow');
   assert.equal(defs.curiosityDailyCap, 6);
-  assert.equal(defs.curiosityDailyBudgetUsd, 0.35);
+  assert.equal(defs.curiosityDailyBudgetUsd, 0);
   assert.equal(defs.curiositySingleSpendCap, 30);
 
   const schemaProps = lifeConfigGroups()[0].schema.properties;
@@ -564,7 +564,8 @@ test('2.4 自主消费护栏边界、状态归一化与扩展面板只读纯中�
       pushEvent: async (e) => e,
       pushDeferred: () => {},
     });
-    const panelMod = await import(`../web/panel-3.17.1-cdcaefce3fb7.js?t2=${Date.now()}`);
+    const pkgJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    const panelMod = await import(`../${pkgJson.cortico.webUiClient}?t2=${Date.now()}`);
     const root = doc.createElement('div');
     doc.body.append(root);
     await panelMod.default.panels.extensions.mount({
@@ -578,7 +579,8 @@ test('2.4 自主消费护栏边界、状态归一化与扩展面板只读纯中�
     assert.ok(card, '扩展 → 创作与偏好页应渲染闲暇好奇心心跳只读状态卡');
     assert.match(card.textContent, /闲暇好奇心心跳/);
     assert.match(card.textContent, /影子观察/);
-    assert.match(card.textContent, /今日预算进度/);
+    assert.match(card.textContent, /模型美元费用不可得/);
+    assert.doesNotMatch(card.textContent, /\$0\.000|今日预算进度/);
     assert.doesNotMatch(card.textContent, /shadow|active|usage\.jsonl|G_comfort|C_score|她|芦花塘|🪙/);
     await world.stop();
   } finally {

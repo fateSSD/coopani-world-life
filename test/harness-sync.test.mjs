@@ -1401,7 +1401,7 @@ test('第六轮投递：life.day 隐藏无 render 按排队租约恢复，null/�
 test('面板缓存三同步：package.json 版本号、cortico.webUiClient 与 web/panel-<version>-<hash>.js 文件一一对应且真实存在', () => {
   const pkgUrl = new URL('../package.json', import.meta.url);
   const pkg = JSON.parse(readFileSync(pkgUrl, 'utf8'));
-  const expected = `web/panel-${pkg.version}-34e0d0b67a59.js`;
+  const expected = `web/panel-${pkg.version}-537e76a0446b.js`;
   assert.equal(
     pkg?.cortico?.webUiClient,
     expected,
@@ -1409,8 +1409,10 @@ test('面板缓存三同步：package.json 版本号、cortico.webUiClient 与 w
   );
   const panelPath = new URL(`../${expected}`, import.meta.url);
   assert.equal(existsSync(panelPath), true, `面板文件缺失：${expected}`);
+  const rawPanel = readFileSync(panelPath);
+  assert.equal(rawPanel.includes(13), false, `当前活跃面板原始字节不得含 CR (\\r)：${expected}`);
+  assert.equal(createHash('sha256').update(rawPanel).digest('hex'), '537e76a0446b7be2567cadb5e2394e3aba8d2a9909c49c274156afae1aa8b4f6');
   const readLf = (u) => Buffer.from(readFileSync(u, 'utf8').replaceAll('\r\n', '\n'), 'utf8');
-  assert.equal(createHash('sha256').update(readLf(panelPath)).digest('hex'), '34e0d0b67a595798142325b0adf66a0e92754d99dbf6fafcd25f158cb738c4c7');
 
   // 3.18.1 正式包（6c8ca802de41）及全部 48 个历史冻结入口的文件名和纯 LF 字节均应保留冻结。
   const web = new URL('../web/', import.meta.url);

@@ -1989,8 +1989,8 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
   }),
   Object.freeze({
     id: 'curiosity_heartbeat',
-    title: '零算力闲暇好奇心心跳与日预算守卫',
-    desc: '在状态舒适且无人打扰时，本地零算力评估闲暇兴致（默认仅影子观察不打扰，可按需切正式开启并设本地日预算守卫）。',
+    title: '零算力闲暇好奇心心跳与次数上限',
+    desc: '在状态舒适且空闲时，本地零算力评估闲暇兴致（默认仅影子观察不唤醒，可按需切正式开启并按每日次数上限与时段门控限制）。',
     say: '对桌宠说：「闲下来时记几条想做的小念头，有兴致时自己安排」',
     targetPanel: 'extensions',
     targetSubTab: 'prefs',
@@ -4373,11 +4373,11 @@ const HELP_TOPICS = Object.freeze({
   }),
   ext_rhythm_config: Object.freeze({
     title: '日常节律模式、创作配置与闲暇好奇心心跳',
-    what: '为桌宠的日常作息设定柔和的早/午/晚/夜活跃偏好，并只读查看零算力闲暇好奇心心跳的模式、命中与本地日预算进度。',
+    what: '为桌宠的日常作息设定柔和的早/午/晚/夜活跃偏好，并只读查看零算力闲暇好奇心心跳的模式、命中与每日次数上限状态。',
     how: [
       '直接点选 6 种节律模式之一即可切换：「自然随缘」完全随心，「每日随机」每天抽一种日型，其余 4 种对应不同活跃时段。',
-      '闲暇好奇心心跳在本地零算力运行，严格遵循当地夜间静默（23:00–08:00）、10 分钟活跃避让与基础生存硬底线；默认处于「影子观察」模式，仅记录评估不打扰也不扣款。',
-      '如需切换闲暇心跳模式、每日唤醒上限或本地日预算守卫，可在扩展设置页按需调整；正式开启时仅在送达后计次，并严守单次自主消费护栏且不触碰零花钱。',
+      '闲暇好奇心心跳在本地零算力运行，严格遵循当地夜间静默（23:00–08:00）、10 分钟互动避让与基础生存硬底线；默认处于「影子观察」模式，仅记录评估不唤醒模型。',
+      '模型美元费用不可得（扩展不读取宿主账单日志），正式开启仅受每日唤醒次数上限与时段/状态门控限制；游戏内自有资金自主消费护栏照常生效且绝不触碰零花钱。',
     ],
   }),
   ext_style_profile: Object.freeze({
@@ -7115,7 +7115,13 @@ const panels = {
           };
           ws2.append(el('span', 'lab', t(lang, 'home')), el('div', 'val', `${homeNow.tierLabel || '—'} · ${homeNow.tenure === 'own' ? t(lang, 'own') : t(lang, 'rent')}`), streetLine);
           const ws3 = el('div', 'lf-stat');
-          ws3.append(el('span', 'lab', t(lang, 'visits')), el('div', 'val', d.visitedDays > 0 ? t(lang, 'visitDays', { n: d.visitedDays }) : t(lang, 'noVisit')), el('div', 'sub2', t(lang, 'visitsHint')));
+          const visitsVal = d.visitsSourceAvailable === false
+            ? (d.visitedDays > 0 ? `历史 ${d.visitedDays} 天` : '未接入会话统计')
+            : (d.visitedDays > 0 ? t(lang, 'visitDays', { n: d.visitedDays }) : t(lang, 'noVisit'));
+          const visitsSub = d.visitsSourceAvailable === false
+            ? (d.explicitPanelActionsCount > 0 ? `本轮显式面板互动 ${d.explicitPanelActionsCount} 次` : '不读取宿主聊天会话日志')
+            : t(lang, 'visitsHint');
+          ws3.append(el('span', 'lab', d.visitsSourceAvailable === false ? '互动与来访' : t(lang, 'visits')), el('div', 'val', visitsVal), el('div', 'sub2', visitsSub));
           const ws4 = el('div', 'lf-stat');
           const goalDone = Array.isArray(d.goals) ? d.goals.filter((g) => g.done).length : 0;
           ws4.append(el('span', 'lab', '见识与体质'), el('div', 'val lf-num', `${d.knowledge ?? 0} / ${Math.round((d.fitness ?? 25) * 10) / 10}`), el('div', 'sub2', (d.goals && d.goals.length) ? `目标已成 ${goalDone}/${d.goals.length}` : t(lang, 'noGoal')));
@@ -14471,7 +14477,7 @@ const panels = {
           const chHead = el('div', 'lf-mkt-head');
           chHead.append(
             el('h3', null, '闲暇好奇心心跳（本地零算力）'),
-            el('span', ch && ch.budgetPaused ? 'lf-chip warn' : (ch && ch.mode === 'active' ? 'lf-chip good' : 'lf-chip info'), chModeLabel),
+            el('span', ch && (ch.budgetPaused || ch.legacyBudgetMigrationPaused) ? 'lf-chip warn' : (ch && ch.mode === 'active' ? 'lf-chip good' : 'lf-chip info'), chModeLabel),
           );
           chCard.append(chHead);
           if (ch) {
@@ -14483,29 +14489,38 @@ const panels = {
               el('span', 'lf-chip', `冷却主题 ${Number(ch.activeCooldownCount) || 0} 项`),
             );
             chCard.append(chChips);
-            const budgetNum = Number(ch.dailyBudgetUsd) || 0;
-            const spentNum = Number(ch.dailySpentUsd) || 0;
-            const budgetLine = budgetNum > 0
-              ? `今日预算进度：$${spentNum.toFixed(3)} / $${budgetNum.toFixed(2)}（${Number(ch.budgetPct) || 0}%${ch.budgetPaused ? ' · 已达上限自动暂停' : ''}）`
-              : `今日开销估算：$${spentNum.toFixed(3)}（未设日预算上限）`;
-            chCard.append(el('p', 'lf-sec', budgetLine));
-            if (budgetNum > 0) {
-              const barWrap = el('div', 'lf-craft-bar');
-              barWrap.style.height = '5px';
-              barWrap.style.margin = '4px 0 6px';
-              const barFill = el('i', null);
-              barFill.style.width = `${Math.max(0, Math.min(100, Number(ch.budgetPct) || 0))}%`;
-              barWrap.append(barFill);
-              chCard.append(barWrap);
+            if (ch.available === true && ch.totalCostUsd !== null && ch.totalCostUsd !== undefined) {
+              const budgetNum = Number(ch.dailyBudgetUsd) || 0;
+              const spentNum = Number(ch.totalCostUsd) || 0;
+              const budgetLine = budgetNum > 0
+                ? `今日模型开销：$${spentNum.toFixed(3)} / $${budgetNum.toFixed(2)}（${Number(ch.budgetPct) || 0}%${ch.budgetPaused ? ' · 已达上限自动暂停' : ''}）`
+                : `今日模型开销：$${spentNum.toFixed(3)}（未设日预算上限）`;
+              chCard.append(el('p', 'lf-sec', budgetLine));
+            } else {
+              chCard.append(el('p', 'lf-sec', ch.usageNote || '模型美元费用不可得（扩展不读取宿主账单日志），主动唤醒仅受每日次数上限与时段/状态门控限制。'));
+            }
+            if (ch.legacyBudgetMigrationPaused) {
+              const migBox = el('div', 'lf-note-line');
+              migBox.append(el('span', null, '本版不再读取宿主美元账单，旧美元日预算已停用；请确认改按每日唤醒次数上限继续开启主动唤醒。'));
+              const confirmBtn = el('button', 'lf-btn', '确认改按每日次数上限继续开启');
+              confirmBtn.style.marginLeft = '8px';
+              confirmBtn.addEventListener('click', () => {
+                confirmBtn.disabled = true;
+                ctx.invoke('confirmCuriosityCapMode', []).then((res) => {
+                  if (res) render(res);
+                }).catch(() => { confirmBtn.disabled = false; });
+              });
+              migBox.append(confirmBtn);
+              chCard.append(migBox);
             }
             const spendCap = Number(ch.singleSpendCap ?? 30);
-            chCard.append(el('p', 'lf-muted', `闲暇自主消费护栏：单次软上限 ¥${spendCap}（同时受自有资金 15% 与保留 ¥50 生存底线约束，绝不触碰零花钱）。`));
+            chCard.append(el('p', 'lf-muted', `游戏内自主消费护栏（非现实模型计费）：单次软上限 ¥${spendCap}（受自有资金 15% 与保留 ¥50 生存底线联合约束，绝不触碰零花钱）。`));
             if (ch.lastEval && ch.lastEval.reason) {
               const evTxt = `最近评估（${ch.lastEval.localClock || '刚刚'}）：${ch.lastEval.reason}${ch.lastEval.topicLabel ? ` · 线索「${ch.lastEval.topicLabel}」` : ''}`;
               chCard.append(el('p', 'lf-note-line', evTxt));
             }
           } else {
-            chCard.append(el('p', 'lf-muted', '当前处于默认影子观察模式，仅本地评估记录，不打扰也不扣款。可在扩展配置页切换模式与日预算。'));
+            chCard.append(el('p', 'lf-muted', '当前处于默认影子观察模式，仅本地评估记录，不唤醒模型。模型美元费用不可得，主动唤醒仅受每日次数上限与时段门控限制。'));
           }
           prefsSec.append(chCard);
         };

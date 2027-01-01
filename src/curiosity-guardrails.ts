@@ -488,7 +488,13 @@ function sanitizeAuditValue(v: unknown): unknown {
 }
 
 /** 单条 <= 1 KiB 脱敏审计行；返回是否写入成功（失败必须可见，绝不靠日志补账）。 */
-export function appendGuardrailAudit(dataDir: string, entry: Record<string, unknown>): { ok: boolean; error?: string; file?: string } {
+export function appendGuardrailAudit(dataDir: string, entry: Record<string, unknown>): {
+  ok: boolean;
+  error?: string;
+  file?: string;
+  migrationPending?: boolean;
+  migrationWarning?: string;
+} {
   if (!dataDir) return { ok: false, error: 'dataDir 为空，审计日志写入失败。' };
   try {
     mkdirSync(dataDir, { recursive: true });
@@ -508,15 +514,27 @@ export function appendGuardrailAudit(dataDir: string, entry: Record<string, unkn
     }
     const base = join(dataDir, GUARDRAIL_AUDIT_FILE);
     const legacyBase = join(dataDir, LEGACY_GUARDRAIL_AUDIT_FILE);
-    if (!existsSync(base) && existsSync(legacyBase)) {
-      try {
-        renameSync(legacyBase, base);
-        for (const suffix of ['.1', '.2']) {
-          if (!existsSync(`${base}${suffix}`) && existsSync(`${legacyBase}${suffix}`)) {
-            renameSync(`${legacyBase}${suffix}`, `${base}${suffix}`);
+    // 按代独立检查迁移（主文件、.1、.2 各自补迁，不被新主文件已存在阻断）
+    const pendingGens: string[] = [];
+    for (const suffix of ['', '.1', '.2']) {
+      const targetGen = `${base}${suffix}`;
+      const legacyGen = `${legacyBase}${suffix}`;
+      if (!existsSync(targetGen) && existsSync(legacyGen)) {
+        try {
+          renameSync(legacyGen, targetGen);
+        } catch {
+          if (!existsSync(targetGen) && existsSync(legacyGen)) {
+            pendingGens.push(`${LEGACY_GUARDRAIL_AUDIT_FILE}${suffix}`);
           }
         }
-      } catch { /* 旧审计日志迁移失败不阻断新路径写入 */ }
+      }
+    }
+    if (!existsSync(base) && existsSync(legacyBase)) {
+      return {
+        ok: false,
+        migrationPending: true,
+        error: `旧消费审计日志 ${LEGACY_GUARDRAIL_AUDIT_FILE} 暂被占用或只读，尚未完成向 ${GUARDRAIL_AUDIT_FILE} 迁移，已保留旧文件等待下次重试。`,
+      };
     }
     let size = 0;
     try {
@@ -535,7 +553,14 @@ export function appendGuardrailAudit(dataDir: string, entry: Record<string, unkn
       }
     }
     appendFileSync(base, buf);
-    return { ok: true, file: base };
+    return {
+      ok: true,
+      file: base,
+      ...(pendingGens.length ? {
+        migrationPending: true,
+        migrationWarning: `部分旧审计轮转日志暂未能迁入（${pendingGens.join('、')}），下次可写时将自动补迁。`,
+      } : {}),
+    };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
