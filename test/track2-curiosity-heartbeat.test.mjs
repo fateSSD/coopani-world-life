@@ -138,7 +138,7 @@ test('2.1 配置默认值与三道本地零算力门控（静默时段/互动避
   const defs = LIFE_DEFAULTS();
   assert.equal(defs.curiosityHeartbeatMode, 'shadow');
   assert.equal(defs.curiosityDailyCap, 6);
-  assert.equal(defs.curiosityDailyBudgetUsd, 0);
+  assert.equal(defs.curiosityDailyBudgetUsd, 0.35);
   assert.equal(defs.curiositySingleSpendCap, 30);
 
   const schemaProps = lifeConfigGroups()[0].schema.properties;
@@ -296,7 +296,7 @@ test('2.3 Shadow 模式落盘零唤醒 + Active 模式 delivered 结算、discar
       },
     };
     const world = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active', curiosityDailyCap: 2 },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active', curiosityDailyCap: 2, curiosityDailyBudgetUsd: 0 },
       dataDir: dirActive,
       botName: '大肥鱼',
       now: () => clock,
@@ -371,7 +371,7 @@ for (const direct of [true, false]) test(direct ? '2.5 P0-1/P0-2 对抗单测：
     let clock = new Date('2026-12-27T15:00:00+08:00');
     const deferredCalls = [];
     const world = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active', curiositySingleSpendCap: 30 },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active', curiosityDailyBudgetUsd: 0, curiositySingleSpendCap: 30 },
       dataDir: dirA,
       botName: '大肥鱼',
       now: () => clock,
@@ -416,7 +416,7 @@ for (const direct of [true, false]) test(direct ? '2.5 P0-1/P0-2 对抗单测：
     let clock = new Date('2026-12-27T15:00:00+08:00');
     const deferredCalls = [];
     const world = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active', curiositySingleSpendCap: 30 },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active', curiosityDailyBudgetUsd: 0, curiositySingleSpendCap: 30 },
       dataDir: dirB,
       botName: '大肥鱼',
       now: () => clock,
@@ -456,7 +456,7 @@ for (const direct of [true, false]) test(direct ? '2.5 P0-1/P0-2 对抗单测：
     let clock = new Date('2026-12-27T15:00:00+08:00');
     const deferredCalls = [];
     const world = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active', curiositySingleSpendCap: 30 },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active', curiosityDailyBudgetUsd: 0, curiositySingleSpendCap: 30 },
       dataDir: dirC,
       botName: '大肥鱼',
       now: () => clock,

@@ -238,7 +238,7 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   dailyImageQuota: 3,
   curiosityHeartbeatMode: 'shadow',
   curiosityDailyCap: 6,
-  curiosityDailyBudgetUsd: 0,
+  curiosityDailyBudgetUsd: 0.35,
   curiositySingleSpendCap: 30,
   curiosityDailySpendCap: 60,
 });
@@ -463,11 +463,11 @@ export function lifeConfigGroups(): ConfigGroup[] {
         },
         'worlds.life.curiosityDailyBudgetUsd': {
           type: 'number',
-          title: '闲暇心跳旧美元预算（已停用，仅作旧配置迁移识别）',
-          description: '模型美元费用不可得（扩展不读取宿主账单日志），该旧配置项已停用（默认 0）。若旧版主动模式曾设为大于 0，升级后将先保守暂停并在面板提示确认改按每日唤醒次数上限控制。',
+          title: '闲暇心跳旧美元预算（已停用，旧配置迁移识别值）',
+          description: '模型美元费用不可得（扩展不读取宿主账单日志），该旧配置项不再按美元限流；保留默认 0.35 仅用于识别旧版省略此键的主动模式存档并在升级后先保守暂停。在面板确认改按每日次数上限或手动改为 0 后即直接按每日唤醒次数上限运行。',
           minimum: 0,
           maximum: 100,
-          default: 0,
+          default: 0.35,
           'x-suffix': '美元/天',
           'x-hot': true,
         },

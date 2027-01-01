@@ -405,7 +405,7 @@ export function normalizeCuriosityConfig(raw?: {
   const rawBudget = Number(raw?.curiosityDailyBudgetUsd);
   const dailyBudgetUsd = Number.isFinite(rawBudget) && rawBudget >= 0
     ? Math.round(rawBudget * 10000) / 10000
-    : 0;
+    : 0.35;
   const rawSpend = Number(raw?.curiositySingleSpendCap);
   const singleSpendCap = Number.isFinite(rawSpend) && rawSpend >= 0
     ? Math.min(500, Math.round(rawSpend))

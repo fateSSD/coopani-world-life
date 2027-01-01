@@ -357,6 +357,7 @@ test('已有晨间、白天、闲暇和睡前入口搭载简短日程，不登�
   assert.ok(focus.length < 180);
   assert.match(focus, /用户约定.*今天散步.*周日拉伸.*桌宠自订.*明日写生.*昨日未完/);
   w.opts.cfg.curiosityHeartbeatMode = 'active';
+  w.opts.cfg.curiosityDailyBudgetUsd = 0;
   w.opts.cfg.curiosityDailyCap = 2;
   w.state.vitals = { food: 82, energy: 85, clean: 80, fun: 52, social: 55 };
   w.state.wants = [{ id: 'w-act', what: '去河边拍一组冬日剪影', scale: 'small', kind: 'thing', since: new Date(at.getTime() - 10 * 3600000).toISOString(), note: '' }];

@@ -1360,7 +1360,8 @@ console.log('\n[49] 换装间与提示词（3 胶囊）、留影策略与跨扩�
     globalThis.document = doc;
     globalThis.window = { document: doc };
     try {
-      const panelMod = await import(`../web/panel-3.17.1-cdcaefce3fb7.js?smoke=${Date.now()}`);
+      const smokePkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+      const panelMod = await import(`../${smokePkg.cortico.webUiClient}?smoke=${Date.now()}`);
       const root = mkNode('div');
       await panelMod.default.panels.extensions.mount({
         root, language: 'zh', initialSubTab: 'refs',

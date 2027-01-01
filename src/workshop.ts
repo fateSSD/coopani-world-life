@@ -161,9 +161,14 @@ export interface OnlineCatalogResponse {
 
 function atomicWriteText(targetPath: string, content: string): void {
   mkdirSync(dirname(targetPath), { recursive: true });
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now().toString(36)}`;
-  writeFileSync(tmpPath, content, 'utf8');
-  renameSync(tmpPath, targetPath);
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    writeFileSync(tmpPath, content, 'utf8');
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try { rmSync(tmpPath, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
 }
 
 export const MODS_DIR_NAME = 'life-mods';
@@ -178,6 +183,8 @@ export interface ModsRootResolution {
   targetDir: string;
   legacyDir: string;
   blockedReason?: string;
+  blockedPackIds?: string[];
+  migrationBlocked?: boolean;
   warnings: string[];
 }
 
@@ -230,20 +237,49 @@ function isEmptyWorkshopShell(dirPath: string): boolean {
   }
 }
 
-function canonicalRecipeCompare(a: ModCustomRecipeRaw, b: ModCustomRecipeRaw): boolean {
-  const norm = (r: ModCustomRecipeRaw) => JSON.stringify({
-    id: r.id,
+const LEGACY_COPY_NAME_SUFFIX = '（旧本副本）';
+
+function stripLegacyCopyNoteTag(note: unknown): string {
+  return String(note ?? '')
+    .replace(/\s*\[旧目录 mods 同编号「[^」]+」冲突副本，请挑选保留\]/g, '')
+    .trim();
+}
+
+function canonicalRecipePayload(r: ModCustomRecipeRaw, opts?: { stripCopyDecor?: boolean }): string {
+  let name = String(r.name ?? '').trim();
+  let storyNote = String(r.storyNote ?? '').trim();
+  if (opts?.stripCopyDecor) {
+    if (name.endsWith(LEGACY_COPY_NAME_SUFFIX)) {
+      name = name.slice(0, -LEGACY_COPY_NAME_SUFFIX.length);
+    }
+    storyNote = stripLegacyCopyNoteTag(storyNote);
+  }
+  return JSON.stringify({
     kind: r.kind,
     station: r.station ?? '',
-    name: r.name,
+    name,
     tier: r.tier,
     ingredients: r.ingredients,
     materialCostOwnCash: r.materialCostOwnCash ?? 0,
     baseSellPrice: r.baseSellPrice ?? 0,
     effects: r.effects ?? {},
-    storyNote: r.storyNote ?? '',
+    storyNote,
   });
-  return norm(a) === norm(b);
+}
+
+function canonicalRecipeCompare(a: ModCustomRecipeRaw, b: ModCustomRecipeRaw): boolean {
+  return String(a.id ?? '') === String(b.id ?? '') && canonicalRecipePayload(a) === canonicalRecipePayload(b);
+}
+
+function isEquivalentLegacyConflictCopy(existing: ModCustomRecipeRaw, sourceId: string, legacyRecipe: ModCustomRecipeRaw): boolean {
+  const eid = String(existing.id ?? '');
+  if (eid !== `${sourceId}_legacy_copy` && !eid.startsWith(`${sourceId}_legacy_copy_`)) return false;
+  const expectedDecoratedName = `${String(legacyRecipe.name || sourceId).slice(0, 12)}${LEGACY_COPY_NAME_SUFFIX}`;
+  const legacyNormalized: ModCustomRecipeRaw = {
+    ...legacyRecipe,
+    name: expectedDecoratedName,
+  };
+  return canonicalRecipePayload(existing, { stripCopyDecor: true }) === canonicalRecipePayload(legacyNormalized, { stripCopyDecor: true });
 }
 
 function reconcileDualPersonalNotebooks(targetRoot: string, legacyRoot: string): string[] {
@@ -274,31 +310,41 @@ function reconcileDualPersonalNotebooks(targetRoot: string, legacyRoot: string):
     }
   }
 
+  const nextRecipes: ModCustomRecipeRaw[] = [...targetRecipes];
   let changed = false;
-  const existingIds = new Set(targetRecipes.map((r) => String(r.id)));
+  let skippedOverflowCount = 0;
+  const existingIds = new Set(nextRecipes.map((r) => String(r.id)));
   for (const lr of legacyRecipes) {
     const lid = String(lr?.id || '').trim();
     if (!lid) continue;
-    const match = targetRecipes.find((r) => String(r.id) === lid);
+    const match = nextRecipes.find((r) => String(r.id) === lid);
     if (!match) {
-      targetRecipes.push(lr);
+      if (nextRecipes.length >= PERSONAL_NOTEBOOK_MAX_RECIPES) {
+        skippedOverflowCount++;
+        continue;
+      }
+      nextRecipes.push(lr);
       existingIds.add(lid);
       changed = true;
     } else if (!canonicalRecipeCompare(match, lr)) {
-      let conflictId = `${lid}_legacy_copy`;
-      let seq = 2;
-      while (existingIds.has(conflictId)) {
-        conflictId = `${lid}_legacy_copy_${seq++}`;
-      }
-      const alreadyCopied = targetRecipes.some((r) => canonicalRecipeCompare(r, { ...lr, id: r.id, storyNote: r.storyNote }));
+      const alreadyCopied = nextRecipes.some((r) => isEquivalentLegacyConflictCopy(r, lid, lr));
       if (!alreadyCopied) {
+        if (nextRecipes.length >= PERSONAL_NOTEBOOK_MAX_RECIPES) {
+          skippedOverflowCount++;
+          continue;
+        }
+        let conflictId = `${lid}_legacy_copy`;
+        let seq = 2;
+        while (existingIds.has(conflictId)) {
+          conflictId = `${lid}_legacy_copy_${seq++}`;
+        }
         const conflictCopy: ModCustomRecipeRaw = {
           ...lr,
           id: conflictId,
-          name: `${String(lr.name || lid).slice(0, 12)}（旧本副本）`,
+          name: `${String(lr.name || lid).slice(0, 12)}${LEGACY_COPY_NAME_SUFFIX}`,
           storyNote: `${lr.storyNote ? `${lr.storyNote} ` : ''}[旧目录 mods 同编号「${lid}」冲突副本，请挑选保留]`.trim(),
         };
-        targetRecipes.push(conflictCopy);
+        nextRecipes.push(conflictCopy);
         existingIds.add(conflictId);
         changed = true;
         warnings.push(`个人笔记本检测到旧目录 mods 与新目录 life-mods 存在同编号「${lid}」冲突配方，已保留旧副本「${conflictId}」供挑选，未静默覆盖。`);
@@ -306,12 +352,35 @@ function reconcileDualPersonalNotebooks(targetRoot: string, legacyRoot: string):
     }
   }
 
+  if (skippedOverflowCount > 0) {
+    warnings.push(`个人笔记本已达 ${PERSONAL_NOTEBOOK_MAX_RECIPES} 条上限，另有 ${skippedOverflowCount} 条旧目录配方待整理后并入，已保留现有可用版本。`);
+  }
+
   if (changed) {
+    // 写回前按 workshop-schema 整本校验（含 40 条上限），绝不写爆导致整本拒载
+    if (nextRecipes.length > PERSONAL_NOTEBOOK_MAX_RECIPES) {
+      warnings.push(`个人笔记本合并后将超出 ${PERSONAL_NOTEBOOK_MAX_RECIPES} 条上限，已放弃本次写入并保留原可用版本。`);
+      return warnings;
+    }
+    const coreIng = buildCoreIngredientRegistry();
+    const wholeCheck = validateModContent({
+      modId: PERSONAL_NOTEBOOK_MOD_ID,
+      modDir: targetDir,
+      recipes: nextRecipes,
+      photos: [],
+      knownIngredientIds: coreIng.knownIds,
+      ingredientPriceLookup: coreIng.priceLookup,
+      allowPersonalNotebook: true,
+    });
+    if (wholeCheck.errors.length > 0) {
+      warnings.push(`个人笔记本合并后整本校验未通过（${wholeCheck.errors[0]}），已保留原可用版本等待手工处理。`);
+      return warnings;
+    }
     try {
       mkdirSync(targetDir, { recursive: true });
       if (!existsSync(targetManifest)) {
         if (existsSync(legacyManifest)) {
-          writeFileSync(targetManifest, readFileSync(legacyManifest, 'utf8'), 'utf8');
+          atomicWriteText(targetManifest, readFileSync(legacyManifest, 'utf8'));
         } else {
           atomicWriteText(targetManifest, JSON.stringify({
             schemaVersion: 1,
@@ -325,7 +394,7 @@ function reconcileDualPersonalNotebooks(targetRoot: string, legacyRoot: string):
       atomicWriteText(targetFile, JSON.stringify({
         schemaVersion: 1,
         modId: PERSONAL_NOTEBOOK_MOD_ID,
-        recipes: targetRecipes,
+        recipes: nextRecipes,
       }, null, 2));
     } catch (err) {
       warnings.push(`合并旧目录个人笔记本失败：${err instanceof Error ? err.message : String(err)}`);
@@ -334,8 +403,87 @@ function reconcileDualPersonalNotebooks(targetRoot: string, legacyRoot: string):
   return warnings;
 }
 
-function reconcileDualWorkshopRoots(targetRoot: string, legacyRoot: string): string[] {
+function collectRelativeFileSizes(rootDir: string, relPrefix = ''): Map<string, number> {
+  const out = new Map<string, number>();
+  const curDir = relPrefix ? join(rootDir, relPrefix) : rootDir;
+  for (const ent of readdirSync(curDir, { withFileTypes: true })) {
+    if (ent.name.startsWith('.')) continue;
+    const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+    const full = join(curDir, ent.name);
+    const st = lstatSync(full);
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) {
+      for (const [k, v] of collectRelativeFileSizes(rootDir, rel)) out.set(k, v);
+    } else if (st.isFile()) {
+      out.set(rel, st.size);
+    }
+  }
+  return out;
+}
+
+function atomicStageMigratePack(targetRoot: string, packName: string, srcDir: string, dstDir: string): { ok: boolean; reason?: string } {
+  // 1) 首选同卷原子 rename（最快且零半包）
+  try {
+    renameSync(srcDir, dstDir);
+    return { ok: true };
+  } catch { /* 改走同卷独占暂存复制 + 完整性校验 + 原子发布 */ }
+
+  const stagingRoot = join(targetRoot, '.staging');
+  const stageDir = join(stagingRoot, `migrate-${packName}-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`);
+  const cleanupStaging = () => {
+    try { rmSync(stageDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try {
+      if (existsSync(stagingRoot) && readdirSync(stagingRoot).length === 0) {
+        rmSync(stagingRoot, { recursive: true, force: true });
+      }
+    } catch { /* ignore */ }
+  };
+
+  try {
+    const srcFiles = collectRelativeFileSizes(srcDir);
+    if (srcFiles.size === 0 || !srcFiles.has('manifest.json')) {
+      return { ok: false, reason: '旧工坊包目录缺少 manifest.json 或无法读取完整清单' };
+    }
+    mkdirSync(stagingRoot, { recursive: true });
+    cpSync(srcDir, stageDir, { recursive: true, errorOnExist: true });
+
+    // 校验暂存目录完整：manifest.json 合法 JSON，且与源包全部普通文件数量、路径、字节完全一致
+    const stagedManifestRaw = readFileSync(join(stageDir, 'manifest.json'), 'utf8');
+    const stagedManifest = JSON.parse(stagedManifestRaw) as { modId?: unknown; name?: unknown };
+    if (!stagedManifest || typeof stagedManifest !== 'object' || !stagedManifest.name) {
+      throw new Error('暂存 manifest.json 校验失败');
+    }
+    const stagedFiles = collectRelativeFileSizes(stageDir);
+    for (const [rel, expectedSize] of srcFiles) {
+      if (stagedFiles.get(rel) !== expectedSize) {
+        throw new Error(`文件「${rel}」复制不完整`);
+      }
+    }
+    if (existsSync(dstDir)) {
+      throw new Error('目标目录在暂存期间已存在');
+    }
+    renameSync(stageDir, dstDir);
+    try {
+      if (existsSync(stagingRoot) && readdirSync(stagingRoot).length === 0) {
+        rmSync(stagingRoot, { recursive: true, force: true });
+      }
+    } catch { /* ignore */ }
+    return { ok: true };
+  } catch (err) {
+    cleanupStaging();
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function reconcileDualWorkshopRoots(targetRoot: string, legacyRoot: string): {
+  warnings: string[];
+  migrationBlocked: boolean;
+  blockedPackIds: string[];
+} {
   const warnings: string[] = [];
+  const blockedPackIds: string[] = [];
+  let migrationBlocked = false;
+
   const legacyEnabled = readRawEnabledPacks(join(legacyRoot, 'enabled.json'));
   const targetEnabledFile = join(targetRoot, 'enabled.json');
   const targetEnabled = readRawEnabledPacks(targetEnabledFile);
@@ -364,14 +512,11 @@ function reconcileDualWorkshopRoots(targetRoot: string, legacyRoot: string): str
       const src = join(legacyRoot, ent.name);
       const dst = join(targetRoot, ent.name);
       if (!existsSync(dst)) {
-        try {
-          renameSync(src, dst);
-        } catch {
-          try {
-            cpSync(src, dst, { recursive: true, errorOnExist: true });
-          } catch (cpErr) {
-            warnings.push(`旧目录独有工坊包「${ent.name}」暂未能迁入 life-mods：${cpErr instanceof Error ? cpErr.message : String(cpErr)}`);
-          }
+        const res = atomicStageMigratePack(targetRoot, ent.name, src, dst);
+        if (!res.ok) {
+          migrationBlocked = true;
+          blockedPackIds.push(ent.name);
+          warnings.push(`旧目录独有工坊包「${ent.name}」因文件占用或权限暂未能完整迁入 life-mods（${res.reason || '迁移受阻'}），已保持原存档关联不受影响，解除占用重启后将自动补迁。`);
         }
       } else {
         warnings.push(`检测到旧目录 mods 与新目录 life-mods 同名工坊包「${ent.name}」，已保留新目录版本，未静默覆盖。`);
@@ -379,7 +524,7 @@ function reconcileDualWorkshopRoots(targetRoot: string, legacyRoot: string): str
     }
   } catch { /* ignore */ }
 
-  return warnings;
+  return { warnings, migrationBlocked, blockedPackIds };
 }
 
 export function resolveModsRoot(dataDir: string): ModsRootResolution {
@@ -456,14 +601,16 @@ export function resolveModsRoot(dataDir: string): ModsRootResolution {
     return { status: 'ready_new', readDir: targetDir, writeDir: targetDir, targetDir, legacyDir, warnings: [] };
   }
 
-  const dualWarnings = reconcileDualWorkshopRoots(targetDir, legacyDir);
+  const dualRes = reconcileDualWorkshopRoots(targetDir, legacyDir);
   return {
     status: 'dual_root',
     readDir: targetDir,
     writeDir: targetDir,
     targetDir,
     legacyDir,
-    warnings: dualWarnings,
+    migrationBlocked: dualRes.migrationBlocked,
+    blockedPackIds: dualRes.blockedPackIds,
+    warnings: dualRes.warnings,
   };
 }
 
@@ -713,11 +860,12 @@ export function loadWorkshopCatalog(
   const warnings: string[] = [...rootRes.warnings];
   const degradedPhotos: { nsId: string; title: string; reason: string }[] = [];
 
+  const rootBlocked = rootRes.status === 'migration_blocked' || Boolean(rootRes.migrationBlocked);
   if (!existsSync(modsRoot)) {
     return {
       mods, installedPacks, cities, specialties, jobs, recipes, furniture, photos, warnings, degradedPhotos,
       migrationStatus: rootRes.status,
-      migrationBlocked: rootRes.status === 'migration_blocked',
+      migrationBlocked: rootBlocked,
     };
   }
 
@@ -881,7 +1029,7 @@ export function loadWorkshopCatalog(
     warnings,
     degradedPhotos,
     migrationStatus: rootRes.status,
-    migrationBlocked: rootRes.status === 'migration_blocked',
+    migrationBlocked: rootBlocked,
   };
 }
 

@@ -32889,16 +32889,16 @@ export class LifeWorld implements World {
     }
   }
 
-  private async panelInvoke(panel: string, method: string, args?: unknown): Promise<unknown> {
+  private async panelInvoke(panel: string, method: string, args?: unknown, internalForward = false): Promise<unknown> {
     try {
-      return await this.withSpendProvenance(() => this.panelInvokeCore(panel, method, args));
+      return await this.withSpendProvenance(() => this.panelInvokeCore(panel, method, args, internalForward));
     } catch (e) {
       if (!(e instanceof CourseSavePending)) throw e;
       return { ok: false, reason: e.message, errorCode: 'COURSE_SAVE_PENDING' };
     }
   }
 
-  private async panelInvokeCore(panel: string, method: string, args?: unknown): Promise<unknown> {
+  private async panelInvokeCore(panel: string, method: string, args?: unknown, internalForward = false): Promise<unknown> {
     const passiveMethods = new Set([
       '', 'list', 'snapshot', 'scheduleSnapshot', 'guide', 'readArtifact',
       'photoPreview', 'photoList', 'workshopCatalog', 'getSponsorQr', 'sponsorQr',
@@ -32906,7 +32906,7 @@ export class LifeWorld implements World {
     ]);
     const isPassivePanelCall = passiveMethods.has(method)
       || /^(get|read|list|snapshot|preview|poll)/i.test(method);
-    if (!isPassivePanelCall) {
+    if (!internalForward && !isPassivePanelCall) {
       this.recordExplicitPanelAction(this.now());
     }
     if (method === 'confirmCuriosityCapMode') {
@@ -33122,7 +33122,7 @@ export class LifeWorld implements World {
       'rentDlcLease', 'hireDlcStaff', 'dismissDlcStaff', 'selectCuisine',
     ]);
     if (panelNorm === 'home' && HOME_TO_CAREER_FARM_METHODS.has(method)) {
-      const res = await this.panelInvoke('career', method, args);
+      const res = await this.panelInvoke('career', method, args, true);
       return res && typeof res === 'object'
         ? { ...(res as Record<string, unknown>), ...this.homeSnapshotExtras() }
         : res;
@@ -33138,7 +33138,7 @@ export class LifeWorld implements World {
       const raw = (Array.isArray(args) ? args[0] : args) as any;
       if (method === 'snapshot' || method === 'list' || method === '') {
         const forceSync = Boolean(raw?.forceRefresh || raw?.force || raw?.sync);
-        await this.settleBeforeTool(now);
+        await this.settlePanelSnapshot(now, args);
         if (this.hasRemoteServer()) {
           if (forceSync) {
             await this.refreshTownInfo(this.stateGeneration, { minIntervalMs: 30_000 });
@@ -33866,7 +33866,7 @@ export class LifeWorld implements World {
         });
       }
       if (method === 'list' || method === 'snapshot' || method === '') {
-        await this.settleBeforeTool(now);
+        await this.settlePanelSnapshot(now, args);
         return { ...this.panelSnapshot(now), ...libraryPayload() };
       }
       if (method === 'saveDressingSet' || method === 'deleteDressingSet') {
@@ -35655,8 +35655,7 @@ export class LifeWorld implements World {
     if (method === 'snapshot' || method === '') {
       const options = (Array.isArray(args) ? args[0] : args) as { forceRefresh?: boolean; force?: boolean; sync?: boolean; passive?: boolean } | null | undefined;
       const forceSync = Boolean(options?.forceRefresh || options?.force || options?.sync);
-      if (panelNorm === 'now' || panelNorm === 'growth') await this.settlePanelSnapshot(now, args);
-      else await this.settleBeforeTool(now);
+      await this.settlePanelSnapshot(now, args);
       if (this.hasRemoteServer()) {
         if (forceSync) {
           await this.refreshTownInfo(this.stateGeneration, { minIntervalMs: 30_000 });

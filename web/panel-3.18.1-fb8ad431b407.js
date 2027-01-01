@@ -4192,11 +4192,11 @@ const HELP_TOPICS = Object.freeze({
     ],
   }),
   growth_social_visits: Object.freeze({
-    title: '陪伴天数',
-    what: '统计最近 7 天里你来陪桌宠说话、一起度过的日子，并按日期列出打卡脚印。',
+    title: '互动与来访记录',
+    what: '本扩展严守宿主隔离边界，不读取宿主聊天会话日志，因此无法自动统计实时聊天陪伴天数。',
     how: [
-      '只要当天有互动来访就会自动记录，不需要额外点击签到。',
-      '经常来看看桌宠，桌宠的社交与陪伴心情会更稳定踏实。',
+      '若旧档中保留了 7 日内的历史来访日期，这里会按近 7 天窗口标明为「历史来访记录」只读展示。',
+      '你在手账面板上执行的主动操作会单独记为「本轮显式面板操作」，不冒充聊天来访。',
     ],
   }),
   growth_social_party: Object.freeze({
@@ -12252,17 +12252,50 @@ const panels = {
           // --- 子区 4：社交与旅行 ---
           socialSec.innerHTML = '';
           const visCard = el('div', 'lf-card');
-          visCard.append(headingWithHelp('h3', `陪伴天数（近 7 天 ${d.visitedDays || 0} 天）`, 'growth_social_visits', modal));
-          const pres = Array.isArray(d.presence) ? d.presence.slice(-7) : [];
-          if (!pres.length) {
-            visCard.append(el('p', 'lf-muted', '近 7 天暂无来访记录。'));
-          } else {
-            const pChips = el('div', 'lf-chips');
-            for (const day of pres) {
-              const dTxt = typeof day === 'string' ? day : (day?.date || '');
-              if (dTxt) pChips.append(el('span', 'lf-chip', dTxt));
+          const filterRecent7Days = (list, refDateKey) => {
+            const refStr = typeof refDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(refDateKey)
+              ? refDateKey
+              : new Date().toISOString().slice(0, 10);
+            const refMs = Date.parse(`${refStr}T00:00:00Z`);
+            if (!Number.isFinite(refMs)) return [];
+            const minMs = refMs - 6 * 86_400_000;
+            const out = [];
+            const seen = new Set();
+            for (const item of Array.isArray(list) ? list : []) {
+              const dTxt = typeof item === 'string' ? item : (item?.date || '');
+              if (!/^\d{4}-\d{2}-\d{2}$/.test(dTxt) || seen.has(dTxt)) continue;
+              const ms = Date.parse(`${dTxt}T00:00:00Z`);
+              if (Number.isFinite(ms) && ms >= minMs && ms <= refMs) {
+                seen.add(dTxt);
+                out.push(dTxt);
+              }
             }
-            visCard.append(pChips);
+            return out.sort();
+          };
+          if (d.visitsSourceAvailable === false) {
+            visCard.append(headingWithHelp('h3', '互动与来访（未接入聊天来访统计）', 'growth_social_visits', modal));
+            const hist7 = filterRecent7Days(d.presence, d.herLocalDateKey);
+            if (hist7.length) {
+              visCard.append(el('p', 'lf-muted', `未接入宿主聊天会话统计；仅保留 7 日内历史来访记录（${hist7.length} 天）：`));
+              const pChips = el('div', 'lf-chips');
+              for (const dTxt of hist7) pChips.append(el('span', 'lf-chip', `历史 ${dTxt}`));
+              visCard.append(pChips);
+            } else {
+              visCard.append(el('p', 'lf-muted', '未接入宿主聊天来访统计（扩展不读取宿主聊天会话日志，无法统计聊天陪伴天数）。'));
+            }
+            if (Number(d.explicitPanelActionsCount) > 0) {
+              visCard.append(el('p', 'lf-note-line', `本轮显式手账面板操作：${Number(d.explicitPanelActionsCount)} 次（仅计本扩展面板操作，非聊天来访）。`));
+            }
+          } else {
+            visCard.append(headingWithHelp('h3', `陪伴天数（近 7 天 ${d.visitedDays || 0} 天）`, 'growth_social_visits', modal));
+            const pres = filterRecent7Days(d.presence, d.herLocalDateKey);
+            if (!pres.length) {
+              visCard.append(el('p', 'lf-muted', '近 7 天暂无来访记录。'));
+            } else {
+              const pChips = el('div', 'lf-chips');
+              for (const dTxt of pres) pChips.append(el('span', 'lf-chip', dTxt));
+              visCard.append(pChips);
+            }
           }
           socialSec.append(visCard);
 
