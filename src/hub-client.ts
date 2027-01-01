@@ -3321,11 +3321,13 @@ export interface HubAdCampaign {
   coveredCap?: number;
   adCoveredSoldTotal?: number;
   initialListPrice?: number;
-  refPrice: number;
+  refPrice: number | null;
   currentUnitPrice?: number;
   currentStock?: number;
-  markup?: number;
-  markupPct?: number;
+  markup?: number | null;
+  markupPct?: number | null;
+  guideVerified?: boolean;
+  itemKind?: string | null;
   sameTrackListings?: number;
   adDecay?: number;
   priceWillingness?: number;

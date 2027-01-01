@@ -62,7 +62,7 @@ async function enterIdleWindow(world, clockRef) {
   const cur = [...attempts.values()].find((a) => a.kind === 'curiosity');
   if (!cur) throw new Error('未能入队 curiosity 事件');
   for (const item of deferred) void item;
-  const meta = { lifeInstanceId: world.instanceUuid, lifeDayDate: cur.date, lifeAttempt: cur.id };
+  const meta = { lifeInstanceId: world.instanceUuid, lifeDayDate: cur.date, lifeAttempt: cur.id, lifeGeneration: cur.generation };
   world.onEventsSettled([{ type: 'life.curiosity', cursor: 1, meta }], 'delivered');
   return cur;
 }

@@ -1117,7 +1117,7 @@ async function hobbyWorld(t, opts = {}) {
 }
 const introCount = (host) => (host.deferred ?? []).filter((d) => d.spec?.senderKey === 'hobby:intro').length;
 const introSpec = (host) => (host.deferred ?? []).find((d) => d.spec?.senderKey === 'hobby:intro')?.spec;
-const introEnvelope = (spec, cursor) => ({ cursor, meta: { lifeAttempt: spec.meta?.lifeAttempt }, type: spec.type });
+const introEnvelope = (spec, cursor) => ({ cursor, meta: spec.meta, type: spec.type });
 
 test('爱好①：设置页暴露中文 dlcCompanionEnabled；显式 false 保 15/18/21 隔离契约', () => {
   const groups = lifeConfigGroups();
@@ -1311,10 +1311,11 @@ test('爱好⑧：await 投递期间切旅途，返回成功也不落 intro=1 �
 });
 
 test('爱好⑥：全量回归零新增失败（由本文件之外 test/*.test.mjs 覆盖，本用例校验关键契约不回归）', async () => {
-  // 能力判据唯一哨兵：onEventsSettled 不得被当作宿主能力
+  // 能力判据唯一哨兵：统一以 hasDeferredHost（typeof host?.pushDeferred === 'function'）判定，严禁按 .length 或把 onEventsSettled 当宿主能力
   const src = readFileSync(new URL('../src/world.ts', import.meta.url), 'utf8');
-  const sentinel = "const modernDelivery = typeof host.pushDeferred === 'function' && host.pushDeferred.length > 0;";
-  assert.ok(src.includes(sentinel), '宿主能力必须且仅以 9449 的 pushDeferred 哨兵判定');
+  assert.ok(src.includes("typeof host?.pushDeferred === 'function'"), '宿主能力必须统一通过 hasDeferredHost 判定');
+  assert.ok(src.includes('const modernDelivery = this.hasDeferredHost(host);'), '通用 push 必须统一复用 hasDeferredHost');
+  assert.equal(/pushDeferred\??\.length/.test(src), false, 'src/world.ts 不得再出现 pushDeferred.length 或 pushDeferred?.length');
   assert.ok(src.includes("epoch: this.hobbyIntroEpoch"), '引导必须带代次');
   assert.ok(src.includes("key === 'hobby:intro'") && src.includes('pendingExpired'), '15 分钟白名单与代次保留必须在册');
   assert.ok(src.includes("marketKey === 'hobby:intro'") && src.includes('other.epoch === attempt.epoch'), '代次幂等去重必须在册');

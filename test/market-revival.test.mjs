@@ -221,7 +221,8 @@ test('2.3 marketVitalHint：有鲸有本城真店时补精确 ID 线索', async 
         { id: 'it1', itemName: '招牌菜', itemKind: 'main_meal', unitPrice: 12, stock: 3 },
       ],
     }];
-    world.host = { pushEvent: async (e) => { pushed.push(e); return e; }, pushDeferred: () => {} };
+    // 本用例仅测旧宿主 pushEvent 线索正文，省略 pushDeferred 以免误充现代宿主。
+    world.host = { pushEvent: async (e) => { pushed.push(e); return e; } };
     world.state.vitals.food = 20;
     await world.reportCrossed(['food'], NOW);
     assert.ok(pushed.some((e) => e.text.includes('life_buy(source="shop", stall_id="it1")')), '带精确 stall_id 的可执行线索');

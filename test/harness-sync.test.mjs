@@ -1401,7 +1401,7 @@ test('第六轮投递：life.day 隐藏无 render 按排队租约恢复，null/�
 test('面板缓存三同步：package.json 版本号、cortico.webUiClient 与 web/panel-<version>-<hash>.js 文件一一对应且真实存在', () => {
   const pkgUrl = new URL('../package.json', import.meta.url);
   const pkg = JSON.parse(readFileSync(pkgUrl, 'utf8'));
-  const expected = `web/panel-${pkg.version}-791c7ec65f58.js`;
+  const expected = `web/panel-${pkg.version}-7229aadb0324.js`;
   assert.equal(
     pkg?.cortico?.webUiClient,
     expected,
@@ -1411,18 +1411,19 @@ test('面板缓存三同步：package.json 版本号、cortico.webUiClient 与 w
   assert.equal(existsSync(panelPath), true, `面板文件缺失：${expected}`);
   const rawPanel = readFileSync(panelPath);
   assert.equal(rawPanel.includes(13), false, `当前活跃面板原始字节不得含 CR (\\r)：${expected}`);
-  assert.equal(createHash('sha256').update(rawPanel).digest('hex'), '791c7ec65f582c8e28d54c2cf14642adbb9e80651e6983fad97f3e1405e10e65');
+  assert.equal(createHash('sha256').update(rawPanel).digest('hex'), '7229aadb03248f4421c1f36832ec7a571e3bec33effeb47ded5b606cd6bb314d');
   const readLf = (u) => Buffer.from(readFileSync(u, 'utf8').replaceAll('\r\n', '\n'), 'utf8');
 
-  // 3.18.1 正式包（6c8ca802de41）及全部 48 个历史冻结入口的文件名和纯 LF 字节均应保留冻结。
+  // 3.18.2 正式包（791c7ec65f58）及全部 49 个历史冻结入口的文件名和纯 LF 字节均应保留冻结。
   const web = new URL('../web/', import.meta.url);
   const prior = 'panel-3.17.2-570ad6215df3.js';
   assert.equal(existsSync(new URL(prior, web)), false, '未发布的聚会试稿不应进入发行包');
+  assert.equal(existsSync(new URL('panel-3.17.2-b94f0ad2f6ba.js', web)), false, '旧开发临时候选面板不得混入发行包');
   const history = fs.readdirSync(web).filter(name => 'web/' + name !== expected).sort();
-  assert.equal(history.length, 48);
+  assert.equal(history.length, 49);
   const hash = createHash('sha256');
   for (const name of history) hash.update(name).update(readLf(new URL(name, web)));
-  assert.equal(hash.digest('hex'), '342aeacf8f886f1824223fd88fc90ef8c80ddc152ce13cce6b908e15235f248c');
+  assert.equal(hash.digest('hex'), 'eb58528431a1282681604594f8efee5719bb77adcc4bb45702aab7124214e76c');
 });
 
 test('测试网络硬哨兵：除 npm 版本探测、Hub 版本清单与默认 Open-Meteo 天气外没有任何未打桩 URL', () => {

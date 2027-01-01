@@ -259,15 +259,14 @@ export function samplePoisson(seedHex: string, lambda: number): number {
 }
 
 /**
- * 参考价：优先用显式给定值（Hub 看板/挂单回执的 refPrice/guidePrice），
- * 其次按名称命中生活侧常见参考价表，最后保底 1。
- * （Hub 官方指导价由 Hub 提供；这是单机寄售离线兜底口径。）
+ * 参考价：仅接受显式有限正数（> 0），缺失或无效返回 null。
+ * （Hub 官方指导价由 Hub 提供；这是单机展示/工具调用的显式口径，严禁伪造 1。）
  */
-export function referencePriceFor(itemName: string, explicit?: number | null): number {
-  if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 1) {
+export function referencePriceFor(_itemName: string, explicit?: number | null): number | null {
+  if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 0) {
     return Math.max(1, Math.round(explicit));
   }
-  return 1;
+  return null;
 }
 
 export interface ConsignmentStall {
@@ -497,8 +496,11 @@ export function settleConsignmentStallsNpc(
 /** 兼容别名：单机寄售 NPC 结算（按小时确定性泊松）。 */
 export const settleConsignmentNpc = settleConsignmentStallsNpc;
 
-/** 某条单机寄售摊位的当前广告加成/状态（看板摘要用）。 */
-export function consignmentAdSummary(stall: ConsignmentStall, now: Date): {
+/** 某条单机寄售摊位的当前广告加成/状态（看板摘要用；展示支持 refPrice: null，与单机结算基准严格分离）。 */
+export function consignmentAdSummary(
+  stall: Omit<ConsignmentStall, 'refPrice'> & { refPrice?: number | null },
+  now: Date,
+): {
   id: string;
   adId: string;
   tier: AdTier;
@@ -506,9 +508,9 @@ export function consignmentAdSummary(stall: ConsignmentStall, now: Date): {
   quality: string;
   unitPrice: number;
   stock: number;
-  refPrice: number;
-  markup: number;
-  markupPct: number;
+  refPrice: number | null;
+  markup: number | null;
+  markupPct: number | null;
   effectiveMultiplier: number;
   circuitBroken: boolean;
   remainingMs: number;
@@ -518,9 +520,10 @@ export function consignmentAdSummary(stall: ConsignmentStall, now: Date): {
   slogan: string;
   sloganAttribution: string;
 } {
-  const refPrice = Math.max(1, Number(stall.refPrice) || 1);
+  const hasRef = typeof stall.refPrice === 'number' && Number.isFinite(stall.refPrice) && stall.refPrice > 0;
+  const refPrice = hasRef ? Math.max(1, Math.round(Number(stall.refPrice))) : null;
   const unitPrice = Math.max(1, Number(stall.unitPrice) || 1);
-  const markup = computeMarkup(unitPrice, refPrice);
+  const markup = refPrice !== null ? computeMarkup(unitPrice, refPrice) : null;
   const tier = (stall.tier in AD_BASE_ATTRACT ? stall.tier : 'organic') as AdTier;
   const fresh = freshnessForAgeMs(now.getTime() - (Date.parse(String(stall.adCreatedAt || stall.createdAt || '')) || now.getTime()));
   const expires = stall.adExpiresAt || stall.expiresAt;
@@ -535,9 +538,9 @@ export function consignmentAdSummary(stall: ConsignmentStall, now: Date): {
     stock: Math.max(0, Number(stall.stock) || 0),
     refPrice,
     markup,
-    markupPct: Math.round(markup * 1000) / 10,
-    effectiveMultiplier: adEffectiveMultiplier(tier, markup, fresh),
-    circuitBroken: markup >= MARKUP_HARD_CAP,
+    markupPct: markup !== null ? Math.round(markup * 1000) / 10 : null,
+    effectiveMultiplier: adEffectiveMultiplier(tier, markup ?? 0, fresh),
+    circuitBroken: markup !== null && markup >= MARKUP_HARD_CAP,
     remainingMs,
     coveredStock: Math.max(0, Number(stall.coveredStock) || 0),
     coveredCap: adCoveredCap(Number(stall.coveredStock) || 0),

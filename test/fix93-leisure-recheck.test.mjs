@@ -71,6 +71,8 @@ test('④ 双低忙后：送达去重不吞掉复查，醒闲合并为一条复�
     assert.equal(world.state.activity?.id, 'odd_job', '只提醒，不替她开做或取消活动');
     assert.equal(world.state.vitals.fun, 9);
     assert.equal(world.state.vitals.social, 16);
+    assert.equal(world.state.nagged['low:delivered:fun'], undefined, '现代宿主未收到 delivered 前不得落送达键');
+    assert.equal(world.state.nagged['low:delivered:social'], undefined, '现代宿主未收到 delivered 前不得落送达键');
 
     // 忙时送达：记录送达时间与忙标记，不把「送达」当「已开做」
     world.onEventsSettled([first[0]], 'delivered');

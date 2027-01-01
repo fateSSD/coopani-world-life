@@ -164,7 +164,11 @@ for (const ac of [false, true]) {
   test((ac ? '学院' : '普通岗') + ' · 同时明确报名和开工各付一笔，只有报名不能视作出席', async t => {
     const f = await fixture(t);
     const original = await f.probe();
-    assert.deepEqual(Object.keys(original).sort(), ['snapshotAtMs', 'workKey', 'workOnly']);
+    assert.deepEqual(Object.keys(original).sort(), [
+      'activity', 'asleep', 'careerActivity', 'isSleeping',
+      'snapshotAtMs', 'travelWorkout', 'workKey', 'workOnly',
+      'workoutCooldownMinutes', 'workoutCooldownUntil',
+    ]);
     assert.equal(original.workKey, (await f.panel()).workKey);
     const results = await Promise.all([f.growth(enroll), ac ? f.career() : f.job()]);
     const material = ac ? 24 : 25;

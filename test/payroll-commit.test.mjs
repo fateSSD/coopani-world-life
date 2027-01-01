@@ -37,7 +37,8 @@ async function fixture(t) {
       }
       return e;
     },
-    pushDeferred() {}, drainPendingEvents: async () => [],
+    // 本用例测旧宿主 pushEvent 拒收/重入/重开去重（不派发 onEventsSettled），省略 pushDeferred。
+    drainPendingEvents: async () => [],
   };
   const boot = async () => {
     w = def.create({ dataDir: dir, botName: '验薪鱼', cfg: { ...def.defaults(), enabled: true, hubUrl: '', townUrl: '',
