@@ -278,7 +278,7 @@ import {
   emptySchedule, scheduleDay, scheduleMorningSummary, scheduleReminderItems, consumeScheduleReminders, scheduleReview, postponeDayEvents,
   importantDates, importantReminderItems, applyScheduleIntent, savingsForecast, resolveZone, shiftDateKey,
   EVENT_KIND_LABEL, routineSuspension, SCHEDULE_MAX_ROUTINES, SCHEDULE_MAX_EVENTS, SCHEDULE_KEEP_DAYS,
-  planningZone, validScheduleTitle, ambiguousScheduleId, compareScheduled, scheduleSource, scheduleFocus, morningOnce, eventConflict, eventStamp, routineConflict, FULL_CALENDAR,
+  planningZone, fitsUserText, validScheduleTitle, ambiguousScheduleId, compareScheduled, scheduleSource, scheduleFocus, morningOnce, eventConflict, eventStamp, routineConflict, FULL_CALENDAR,
   OVERRIDE_LABEL, CATEGORY_LABEL, SLOT_LABEL, WEEKDAY_LABEL, recordCompletedActivity, stampActivityZone, isDateKey, isTravelEventMatched,
   type SuspensionInput, type PledgeSummaryInput, type ScheduleRoutine, type ScheduleEvent, type ScheduleEventKind, type ScheduleState, type ScheduleReminder,
 } from './schedule.ts';
@@ -30839,7 +30839,9 @@ export class LifeWorld implements World {
             }
             changes.push(noteRes.changed ? '已更新偏好手记' : '偏好手记未变化');
           }
-          this.saveDeliveredState();
+          if (!this.saveDeliveredState()) {
+            return { ok: false, errorCode: 'SAVE_FAILED', text: '偏好尚未写入主档，请先核对存档。', profile: view(), tags: this.currentStyleTags() };
+          }
           this.emitLifeBroadcast(now);
           const viewNow = view();
           return {
@@ -32569,6 +32571,8 @@ export class LifeWorld implements World {
       if (raw?.autoSuspendWhenAwayOrSick !== undefined && typeof raw.autoSuspendWhenAwayOrSick !== 'boolean') return bad('「外出或生病时自动暂挂」需要是开关。');
       if (raw?.enabled !== undefined && typeof raw.enabled !== 'boolean') return bad('「启用」需要是开关。');
       if (raw?.note !== undefined && raw.note !== null && typeof raw.note !== 'string') return bad('备注需要是文字。');
+      const note = typeof raw?.note === 'string' ? raw.note.trim() : '';
+      if (!fitsUserText(note, 120)) return bad('日常备注需要完整文字，最多 120 个 UTF-16 码元。');
       if (id && routineIdx < 0) return bad('这条日常已不存在，请刷新后重试。');
       if (new Set(weekdays).size !== weekdays.length) return bad('同一星期几只选一次。');
       const previous = sched.routines[routineIdx];
@@ -32586,7 +32590,7 @@ export class LifeWorld implements World {
         enabled: raw?.enabled === undefined ? true : raw.enabled as boolean,
         autoSuspendWhenAwayOrSick: raw?.autoSuspendWhenAwayOrSick === undefined ? true : raw.autoSuspendWhenAwayOrSick as boolean,
         ...(typeof remindTime === 'string' && remindTime ? { remindTime } : {}),
-        ...(typeof raw?.note === 'string' && raw.note.trim() ? { note: raw.note.trim().slice(0, 120) } : {}),
+        ...(note ? { note } : {}),
       };
       if (routineIdx >= 0) sched.routines[routineIdx] = routine;
       else sched.routines.push(routine);
@@ -32641,7 +32645,12 @@ export class LifeWorld implements World {
       const remindTime = raw?.remindTime;
       if (remindTime !== undefined && remindTime !== null && remindTime !== '' && !(typeof remindTime === 'string' && /^\d{2}:\d{2}$/.test(remindTime) && Number(remindTime.slice(0, 2)) < 24 && Number(remindTime.slice(3)) < 60)) return bad('提醒时间需要是「时:分」，例如 09:30。');
       if (raw?.done !== undefined && typeof raw.done !== 'boolean') return bad('「完成」需要是开关。');
-      const cityName = typeof raw?.cityName === 'string' ? raw.cityName.trim().slice(0, 40) : '';
+      if (raw?.cityName != null && typeof raw.cityName !== 'string') return bad('城市名需要是文字。');
+      if (raw?.note != null && typeof raw.note !== 'string') return bad('备注需要是文字。');
+      const cityName = typeof raw?.cityName === 'string' ? raw.cityName.trim() : '';
+      const note = typeof raw?.note === 'string' ? raw.note.trim() : '';
+      if (!fitsUserText(cityName, 40)) return bad('城市名需要完整文字，最多 40 个 UTF-16 码元。');
+      if (!fitsUserText(note, 200)) return bad('日程备注需要完整文字，最多 200 个 UTF-16 码元。');
       if (id && evIdx < 0) return bad('这条日程已不存在，请刷新后重试。');
       const prev = evIdx >= 0 ? sched.events[evIdx]! : null;
       if (prev && raw?.done === true && (prev.dateKey !== dateKey || prev.title !== title)) return bad('这条日程已变动，请刷新后再标完成。');
@@ -32655,7 +32664,7 @@ export class LifeWorld implements World {
         dateKey, kind: kind as ScheduleEventKind, title,
         ...(cityName ? { cityName } : {}),
         ...(typeof remindTime === 'string' && remindTime ? { remindTime } : {}),
-        ...(typeof raw?.note === 'string' && raw.note.trim() ? { note: raw.note.trim().slice(0, 200) } : {}),
+        ...(note ? { note } : {}),
         doneAtMs: raw?.done === true ? now.getTime() : (prev?.doneAtMs ?? null),
         ...(prev?.postponedFromDateKey ? { postponedFromDateKey: prev.postponedFromDateKey } : {}),
         createdBy: prev?.createdBy ?? 'user', source: prev?.source,
@@ -32783,6 +32792,7 @@ export class LifeWorld implements World {
           return {
             id: e.id, title: e.title, cityName: e.cityName ?? null, done: e.done,
             currentCity: currentCity || null,
+            journeyAvailable: j.installed && !j.clockStale,
             traveling: j.installed && !j.clockStale && (j.phase === 'staying' || j.phase === 'traveling'),
             cityMatch: !eventCity || !j.installed ? null : isTravelEventMatched(e, j),
           };
@@ -33394,7 +33404,7 @@ export class LifeWorld implements World {
           this.opts.botName,
         );
         if (!applied.ok) return { ok: false, reason: applied.reason, ...this.panelSnapshot(now), ...libraryPayload() };
-        this.saveDeliveredState();
+        if (!this.saveDeliveredState()) return { ok: false, errorCode: 'SAVE_FAILED', reason: '节律写入主档失败，请先核对当前状态。' };
         this.emitLifeBroadcast(now);
         return {
           ok: true,
@@ -33410,7 +33420,7 @@ export class LifeWorld implements World {
         this.cfg.dlcEstateEnabled = next;
         this.opts.persist?.({ dlcEstateEnabled: next });
         syncDlcEstateToggle(this.state, next, now);
-        this.saveDeliveredState();
+        if (!this.saveDeliveredState()) return { ok: false, errorCode: 'SAVE_FAILED', reason: '庄园设置写入主档失败，请先核对当前状态。' };
         this.emitLifeBroadcast(now);
         if (this.isHubMode()) {
           await this.syncShopStatusToHub(now, this.stateGeneration);
@@ -33484,7 +33494,7 @@ export class LifeWorld implements World {
         if (!res.ok) {
           return { ok: false, errorCode: res.errorCode, reason: res.reason || '种子设置失败。', ...this.panelSnapshot(now), ...libraryPayload() };
         }
-        this.saveDeliveredState();
+        if (!this.saveDeliveredState()) return { ok: false, errorCode: 'SAVE_FAILED', reason: '种子写入主档失败，请先核对当前状态。' };
         this.emitLifeBroadcast(now);
         return {
           ok: true,
@@ -33505,7 +33515,9 @@ export class LifeWorld implements World {
         if (!res.ok) {
           return { ok: false, errorCode: res.errorCode, reason: res.reason || '手记更新失败。', ...this.panelSnapshot(now), ...libraryPayload() };
         }
-        this.saveDeliveredState();
+        if (!this.saveDeliveredState()) {
+          return { ok: false, errorCode: 'SAVE_FAILED', reason: '偏好手记写入主档失败，暂存于内存，请先核对存档。' };
+        }
         this.emitLifeBroadcast(now);
         return {
           ok: true,
@@ -33520,7 +33532,7 @@ export class LifeWorld implements World {
         if (!this.cfg.dlcCompanionEnabled) {
           return { ok: false, errorCode: 'DLC_DISABLED', reason: '二期扩展未开启，无法调整每日创作配额。', ...this.panelSnapshot(now), ...libraryPayload() };
         }
-        const hasKey = (o: any, k: string) => Boolean(o) && Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined && o[k] !== null && o[k] !== '';
+        const hasKey = (o: any, k: string) => Boolean(o) && Object.prototype.hasOwnProperty.call(o, k);
         const pickRaw = (keys: string[]): { present: boolean; value: unknown } => {
           for (const k of keys) if (hasKey(raw, k)) return { present: true, value: raw[k] };
           return { present: false, value: undefined };
@@ -33541,7 +33553,8 @@ export class LifeWorld implements World {
         let articleLimit: number | null = null;
         let imageLimit: number | null = null;
         if (aPick.present) {
-          articleLimit = parseLimit(aPick.value);
+          const n = aPick.value;
+          articleLimit = typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 50 ? n : null;
           if (articleLimit === null) {
             return { ok: false, errorCode: 'INVALID_LIMIT', reason: '每日文章配额须为 0–50 的整数（0 表示关闭）。', ...this.panelSnapshot(now), ...libraryPayload() };
           }
@@ -33563,7 +33576,7 @@ export class LifeWorld implements World {
         }
         this.opts.persist?.(patch);
         this.stateSaveDirty = true;
-        this.saveDeliveredState();
+        if (!this.saveDeliveredState()) return { ok: false, errorCode: 'SAVE_FAILED', reason: '配额写入主档失败，请先核对当前状态。' };
         this.emitLifeBroadcast(now);
         return {
           ok: true,
@@ -34308,11 +34321,11 @@ export class LifeWorld implements World {
           && (p.heldOwnCents ?? 0) > 0
           && (!petId || (p.hubUrl === hubUrl && p.petId === petId))
         ));
-        let totalCents = 0, heldOwnCents = 0;
+        let totalCents: number | null = 0, heldOwnCents = 0;
         const items = rows.map((p) => {
-          const net = p.netCents ?? p.heldOwnCents ?? 0;
+          const net = p.netCents ?? null;
           const held = p.heldOwnCents ?? 0;
-          totalCents += net;
+          totalCents = totalCents == null || net == null ? null : totalCents + net;
           heldOwnCents += held;
           return {
             key: p.key,
@@ -34320,7 +34333,7 @@ export class LifeWorld implements World {
             jobName: this.jobDisplayName(p.jobId),
             netCents: net,
             heldOwnCents: held,
-            whale: round2(net / 100),
+            whale: net == null ? null : round2(net / 100),
             heldOwn: round2(held / 100),
           };
         });
@@ -34695,6 +34708,13 @@ export class LifeWorld implements World {
 
       if (panelNorm === 'career') {
         const raw = (Array.isArray(args) ? args[0] : args) as any;
+        if (method === 'postStall' || (method === 'upsertShopItem' && !raw?.reconcile && !raw?.itemId)) {
+          const price = raw?.unitPrice !== undefined && method === 'upsertShopItem' ? raw.unitPrice : raw?.price;
+          if (((method === 'postStall' || price !== undefined) && (!Number.isInteger(price) || price < 1 || price > 999))
+            || !Number.isInteger(raw?.stock) || raw.stock < 1 || raw.stock > 99) {
+            return { ok: false, reason: '请填写单价（1 至 999 的整数）和数量（1 至 99 的整数）。' };
+          }
+        }
         const statusCurrent = method === 'setShopStatus' ? this.beginManualShopStatus(raw?.status, raw?.shopId) : undefined;
         const readOnlyShop = method === 'listShops' || method === 'listShopGigs' || (method === 'setShopStatus' && !raw?.status);
         const skipShopSync = readOnlyShop || (!!statusCurrent && this.cfg.dlcEstateEnabled);
@@ -35343,8 +35363,6 @@ export class LifeWorld implements World {
           const generation = this.stateGeneration;
           const item = String(raw?.item ?? '').trim();
           if (!item) return { ok: false, reason: '要摆什么？写个商品名或从列表选择。', ...marketPayload() };
-          const priceN = Number(raw?.price);
-          const stockN = Number(raw?.stock);
           const stallTool = this.tools().find((t) => t.name === 'life_stall');
           if (!stallTool) return { ok: false, reason: '摊位功能这会儿不可用。', ...marketPayload() };
           const workOutputId = String(raw?.workOutputId ?? '').trim();
@@ -35352,8 +35370,7 @@ export class LifeWorld implements World {
             action: 'post',
             item,
             ...(typeof raw?.title === 'string' && raw.title.trim() ? { title: raw.title.trim() } : {}),
-            ...(Number.isFinite(priceN) && priceN > 0 ? { price: priceN } : {}),
-            ...(Number.isFinite(stockN) && stockN > 0 ? { stock: Math.round(stockN) } : {}),
+            price: raw.price, stock: raw.stock,
             ...(workOutputId ? { _workOutputId: workOutputId } : {}),
             ...(raw?.currency ? { _currency: raw.currency } : {}),
           } as Parameters<typeof stallTool.handler>[0]);
@@ -35503,14 +35520,16 @@ export class LifeWorld implements World {
     if (method === 'giftCash') {
       await this.settleBeforeTool(now);
       const raw = (Array.isArray(args) ? args[0] : args) as any;
-      const amount = Number(raw?.amount ?? 0);
+      const amount = raw?.amount;
+      if (!Number.isSafeInteger(amount) || amount <= 0) return { ok: false, reason: '零花钱金额须为正整数元。' };
       const note = String(raw?.note ?? '').trim();
+      if (!fitsUserText(note, 80)) return { ok: false, reason: '附言需要完整文字，最多 80 个 UTF-16 码元。' };
       const cap = this.cfg.dailyGiftCap !== undefined ? Number(this.cfg.dailyGiftCap) : DEFAULT_DAILY_GIFT_CAP;
       const res = applyUserCashGift(this.state, { amount, note, dailyCap: cap }, now);
       if (!res.ok) {
         return { ok: false, reason: res.reason || '这笔零花钱没转进去。', ...this.panelSnapshot(now) };
       }
-      appendLedgerV2(this.opts.dataDir, {
+      const recorded = appendLedgerV2(this.opts.dataDir, {
         id: res.record?.id || `gift-${now.getTime().toString(36)}`,
         ts: now.toISOString(),
         kind: 'income',
@@ -35526,7 +35545,10 @@ export class LifeWorld implements World {
         category: 'loan_gift',
         purpose: 'user_gift',
       });
-      this.saveDeliveredState();
+      const saved = this.saveDeliveredState();
+      if (!recorded || !saved) {
+        return { ok: false, errorCode: 'GIFT_UNCONFIRMED', reason: '零花钱已计入内存，账本或主档未确认写入，请先核对余额和流水，勿重复转入。', ...this.panelSnapshot(now) };
+      }
       this.emitLifeBroadcast(now);
       await this.push(
         'life.gift_cash',
@@ -35549,7 +35571,7 @@ export class LifeWorld implements World {
       if (!cr.ok || !cr.item) {
         return { ok: false, reason: cr.reason || '今天没照料成。', ...this.panelSnapshot(now) };
       }
-      this.saveDeliveredState();
+      if (!this.saveDeliveredState()) return { ok: false, errorCode: 'SAVE_FAILED', reason: '照料写入主档失败，请先核对当前状态。' };
       this.emitLifeBroadcast(now);
       await this.push(
         'life.care',

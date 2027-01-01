@@ -173,7 +173,29 @@ export const isDateKey = (v: unknown): v is string => {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 };
 const isTime = (v: unknown): v is string => typeof v === 'string' && TIME_RE.test(v) && Number(v.slice(0, 2)) < 24 && Number(v.slice(3)) < 60;
-const clip = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+const graphemes = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
+export function fitsUserText(text: string, max: number): boolean {
+  return text.length <= max && !/[\p{Cs}\uFFFD]|\u200D$/u.test(text);
+}
+
+function clip(v: unknown, max: number): string {
+  if (typeof v !== 'string') return '';
+  const text = v.replace(/\s+/g, ' ').trim();
+  if (text.length <= max) return text;
+  if (graphemes) return text.slice(0, graphemes.segment(text).containing(max)!.index);
+  // shortcut: 缺少 Segmenter 时按码点保留常用组合，复杂字素需完整 ICU。
+  let result = '', cluster = '';
+  for (const point of text) {
+    if (cluster && !cluster.endsWith('\u200D') && !/[\p{M}\p{Emoji_Modifier}\u200D]/u.test(point)) {
+      result += cluster;
+      cluster = '';
+    }
+    cluster += point;
+    if (result.length + cluster.length > max) break;
+  }
+  return result;
+}
 
 /* ------------------------------------------------------------------ */
 /* 完工台账                                                            */
@@ -591,8 +613,12 @@ export function scheduleReview(day: ScheduleDay, awake: boolean, journey?: Sched
   };
 }
 
+function preview(text: string, max: number): string {
+  return clip(text.replace(/[\p{Cs}\uFFFD]+|\u200D$/gu, '〔文字损坏〕'), max);
+}
+
 function brief(items: string[], max: number): string {
-  return items.slice(0, max).map((item) => clip(item, 56)).join('；') + (items.length > max ? `等${items.length}项` : '');
+  return items.slice(0, max).map((item) => preview(item, 56)).join('；') + (items.length > max ? `等${items.length}项` : '');
 }
 
 /** 只搭载在现有决策/复盘上。各留一个位置给当前、临近和逾期，长清单由 list 查询。 */
@@ -604,7 +630,7 @@ export function scheduleFocus(state: LifeState, day: ScheduleDay, includeToday =
   const overdue = open.filter((e) => e.dateKey < day.dateKey).at(-1);
   const parts: string[] = [];
   const add = (date: string, title: string, source: string, time?: string | null) => {
-    parts.push(`${date}${time ? ' ' + time : ''}·${source}「${clip(title, 18)}」`);
+    parts.push(`${date}${time ? ' ' + time : ''}·${source}「${preview(title, 18)}」`);
   };
   if (includeToday) {
     const next = today.find((e) => e.remindTime && e.remindTime >= day.hhmm) ?? today[0];
@@ -780,7 +806,7 @@ export function eventConflict(sched: ScheduleState, title: string, dateKey: stri
 export const FULL_CALENDAR = `日程已满（含单日覆盖共 ${SCHEDULE_MAX_EVENTS} 条），请先在日历清理旧项。`;
 /** 保留正常组合字符、表情和连接符，但不能把纯空白、控制符或零宽字符当成标题。 */
 export function validScheduleTitle(title: string): boolean {
-  return title.length <= 40 && /[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{C}\p{M}\u2800]/u.test(title);
+  return fitsUserText(title, 40) && /[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{C}\p{M}\u2800]/u.test(title);
 }
 
 /** 异常旧档中编号碰撞时，不能把第一条当成用户指的那条。 */
@@ -868,7 +894,9 @@ export function applyScheduleIntent(
       const source = args.source;
       if (source !== undefined && source !== 'agreement' && source !== 'self') return fail('用户约定用 agreement，自订安排用 self。');
       const origin = source === 'agreement' || source === 'self' ? { source: source as ScheduleSource } : {};
-      const note = clip(args.note, action === 'add_routine' ? 120 : 200);
+      const maxNote = action === 'add_routine' ? 120 : 200;
+      const note = typeof args.note === 'string' ? args.note.trim() : '';
+      if (!fitsUserText(note, maxNote)) return fail(`备注需要完整文字，最多 ${maxNote} 个 UTF-16 码元。`);
       const ids = new Set([...sched.events, ...sched.routines].map((x) => x.id));
       if (action === 'add_routine') {
         const m = typeof args.when === 'string' && /^([0-6](?:,[0-6]){0,6})(?: (\d{2}:\d{2}))?$/.exec(args.when.trim());
