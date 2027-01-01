@@ -108,10 +108,10 @@ const TEXT = {
     glanceAllDone: '今日日程已全部完成',
     glanceRestDone: '其余日程已全部完成',
     glanceRestPastDue: '无后续待办（{n} 项待补/未完）',
-    glanceAmbiguous: '待核对下方日程时间线',
+    glanceAmbiguous: '同名安排较多，请看今日日程',
     metaFoldExpand: '详情',
     metaFoldCollapse: '收起',
-    idleNow: '此刻闲歇中',
+    idleNow: '正在休息',
     soloOffline: '单机离线',
     hubUnlinked: '未连总服',
     urgentTitle: '待处理与提醒',
@@ -222,10 +222,10 @@ const TEXT = {
     glanceAllDone: 'All done for today',
     glanceRestDone: 'No more items today',
     glanceRestPastDue: 'No upcoming items ({n} past due)',
-    glanceAmbiguous: 'See timeline below',
+    glanceAmbiguous: 'Multiple matching items — see today\'s schedule',
     metaFoldExpand: 'Details',
     metaFoldCollapse: 'Hide',
-    idleNow: 'Resting at ease',
+    idleNow: 'Resting',
     soloOffline: 'Offline solo',
     hubUnlinked: 'Hub unlinked',
     urgentTitle: 'Pending & alerts',
@@ -8390,7 +8390,7 @@ const panels = {
           } else if (focusInfo.liveLabel) {
             curRow.append(el('span', 'lf-airy-glance-k', t(lang, 'glanceCurrent')), el('span', 'lf-airy-glance-v', focusInfo.liveLabel));
           } else {
-            curRow.append(el('span', 'lf-airy-glance-k', '此刻：'), el('span', 'lf-airy-glance-v', t(lang, 'idleNow')));
+            curRow.append(el('span', 'lf-airy-glance-v', t(lang, 'idleNow')));
           }
           const nextRow = el('div', 'lf-airy-glance-row is-next');
           nextRow.append(el('span', 'lf-airy-glance-k', t(lang, 'glanceNext')));

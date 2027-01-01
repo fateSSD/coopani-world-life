@@ -1411,7 +1411,7 @@ test('面板缓存三同步：package.json 版本号、cortico.webUiClient 与 w
   assert.equal(existsSync(panelPath), true, `面板文件缺失：${expected}`);
   const rawPanel = readFileSync(panelPath);
   assert.equal(rawPanel.includes(13), false, `当前活跃面板原始字节不得含 CR (\\r)：${expected}`);
-  assert.equal(createHash('sha256').update(rawPanel).digest('hex'), 'bbb486ece7f0ae872bfb5d92ff622945cf37d449d923d9db822e9f64aa1e8088');
+  assert.equal(createHash('sha256').update(rawPanel).digest('hex'), 'de074e83ea55a104e42229d1674136661ac5784b5fca5fdaa8f75ca3c57d6a11');
   const readLf = (u) => Buffer.from(readFileSync(u, 'utf8').replaceAll('\r\n', '\n'), 'utf8');
 
   // 3.18.1 正式包（6c8ca802de41）及全部 48 个历史冻结入口的文件名和纯 LF 字节均应保留冻结。
