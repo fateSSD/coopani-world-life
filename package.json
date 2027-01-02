@@ -1,6 +1,6 @@
 {
   "name": "coopani-world-life",
-  "version": "3.18.3",
+  "version": "3.18.4",
   "type": "module",
   "description": "模拟鱼生（需 Coopani 0.2.22+）给桌宠一份按真实时间运转的独立日常：五维作息、打工考证、经营小店、农牧布置、邻里聚会、日记相册与内置十章全攻略，单机零配置开箱可玩，亦可选连多城街坊。",
   "author": {
@@ -38,7 +38,7 @@
     "api": 6,
     "displayName": "模拟鱼生",
     "describe": "describe.json",
-    "webUiClient": "web/panel-3.18.3-7229aadb0324.js",
+    "webUiClient": "web/panel-3.18.4-fee910914d69.js",
     "tags": [
       "companion",
       "internet",
@@ -67,6 +67,7 @@
   },
   "files": [
     "src",
+    "web/panel-3.18.4-fee910914d69.js",
     "web/panel-3.18.3-7229aadb0324.js",
     "web/panel-3.18.2-791c7ec65f58.js",
     "docs/blueprints.md",

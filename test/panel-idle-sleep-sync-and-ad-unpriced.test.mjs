@@ -417,7 +417,7 @@ function makeRestHost() {
   return { host, pushed, deferred };
 }
 
-test('L6/L7：活跃候选面板动态入口、LF 哈希、49 历史冻结与 ENV_PROMPT/describe.json 零字节变动', () => {
+test('L6/L7：活跃候选面板动态入口、LF 哈希、50 历史冻结与 ENV_PROMPT/describe.json 零字节变动', () => {
   assert.equal(ACTIVE_PANEL_BYTES.includes(13), false, '活跃候选面板必须严格 LF');
   assert.match(ACTIVE_PANEL_REL, new RegExp(`^web/panel-${PKG.version.replaceAll('.', '\\.')}-${ACTIVE_PANEL_SHA256.slice(0, 12)}\\.js$`));
 
@@ -434,14 +434,14 @@ test('L6/L7：活跃候选面板动态入口、LF 哈希、49 历史冻结与 EN
   const webDir = new URL('../web/', import.meta.url);
   assert.equal(readdirSync(webDir).includes('panel-3.17.2-b94f0ad2f6ba.js'), false, '严禁混入旧开发临时候选面板');
   const hist = readdirSync(webDir).filter((f) => `web/${f}` !== ACTIVE_PANEL_REL).sort();
-  assert.equal(hist.length, 49);
+  assert.equal(hist.length, 50);
   const h = createHash('sha256');
   for (const name of hist) {
     const b = readFileSync(new URL(name, webDir));
     assert.equal(b.includes(13), false, `历史面板 ${name} 必须 LF`);
     h.update(name).update(b);
   }
-  assert.equal(h.digest('hex'), 'eb58528431a1282681604594f8efee5719bb77adcc4bb45702aab7124214e76c');
+  assert.equal(h.digest('hex'), '933c8b1ae6fa837792929031ecb75c2391289f2026a7ff1f76ab5b48210ca6aa');
 
   // src/ 全量扫描 pushDeferred.length / pushDeferred?.length === 0
   const srcDir = new URL('../src/', import.meta.url);
